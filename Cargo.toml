@@ -1,0 +1,35 @@
+[package]
+name = "mobe-solitaire"
+version = "0.7.4"
+edition = "2021"
+description = "Klondike, FreeCell, Spider, Pyramid and TriPeaks solitaire in one small program."
+repository = "https://github.com/MoBeReal/mobe-solitaire"
+license = "MIT"
+# `cargo run` opens the window version; the text version is `--bin solitaire-text`.
+default-run = "mobe-solitaire"
+
+[lib]
+name = "solitaire"
+
+[dependencies]
+# The "audio" feature turns on sound; without it, macroquad stays silent.
+macroquad = { version = "0.4", features = ["audio"] }
+
+# Used by build.rs to give the .exe its icon on Windows.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+# Release builds: one small, fast executable that's easy to share.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+# Debug builds (`cargo run`, `cargo test`) are optimized too: the deal solver and the
+# music generator would otherwise be slow.
+[profile.dev]
+opt-level = 2
+
+[profile.test]
+opt-level = 2
