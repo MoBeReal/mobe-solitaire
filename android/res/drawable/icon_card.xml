@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The same card with a red diamond as the desktop icon (src/icon.rs), inside the middle
+     66 units that every phone's icon shape shows. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FCFCF7" android:strokeColor="#808480" android:strokeWidth="0.8"
+        android:pathData="M39,28 H69 A4,4 0 0 1 73,32 V76 A4,4 0 0 1 69,80 H39 A4,4 0 0 1 35,76 V32 A4,4 0 0 1 39,28 Z" />
+    <path android:fillColor="#CD171F" android:pathData="M54,37 L67,54 L54,71 L41,54 Z" />
+</vector>

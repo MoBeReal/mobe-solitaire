@@ -1,3 +1,6 @@
 /target
+/android/target
+/android/out
+*.keystore
 # Earlier versions, kept only on the author's computer.
 /previous_versions

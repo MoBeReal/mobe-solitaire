@@ -1,8 +1,9 @@
 # MoBe Solitaire
 
-Five solitaire games in one small Windows program, written in Rust: **Klondike**, **FreeCell**, **Spider** (1, 2 or 4 suits), **Pyramid** and **TriPeaks**. There are two front ends:
+Five solitaire games in one small program for Windows and Android, written in Rust: **Klondike**, **FreeCell**, **Spider** (1, 2 or 4 suits), **Pyramid** and **TriPeaks**. There are three front ends:
 
 - **Window version** (`src/main.rs`): mouse and keyboard, animated, with music and sound effects, built with the [macroquad](https://macroquad.rs) library.
+- **Android version** (`android/`): the same game with a layout made for touch.
 - **Text version** (`src/bin/solitaire-text.rs`): Klondike only, played by typing commands in a terminal.
 
 ![A game of Klondike in MoBe Solitaire](docs/screenshot.png)
@@ -10,6 +11,8 @@ Five solitaire games in one small Windows program, written in Rust: **Klondike**
 ## Download
 
 Get the latest `MoBeSolitaire-…-windows-x64.exe` from [Releases](https://github.com/MoBeReal/mobe-solitaire/releases). There's nothing to install: put it anywhere and double-click it. Windows may warn about an unknown publisher the first time, because the program isn't digitally signed: choose **More info**, then **Run anyway**.
+
+On an Android phone (Android 11 or later), download the latest `MoBeSolitaire-…-android.apk` from the same page and open it. Android asks once whether your browser or file app may install apps. The game needs no permissions and never goes online.
 
 ## Build it yourself
 
@@ -29,6 +32,25 @@ On Linux, sound needs the ALSA development package first (for example `sudo apt 
 - Run the tests: `cargo test`
 
 Debug builds (`cargo run` without `--release`) are optimized too, so the solver stays quick while you experiment.
+
+### The Android version
+
+GitHub builds it on every push: open the run under **Actions** and download **MoBeSolitaire-android**. To build it on your own computer (Linux, WSL or a Mac), see the top of `android/build.sh`.
+
+Android only installs an update signed with the same key as the app it replaces, so make one key and keep it. Do this once, on a computer with Java:
+
+```
+keytool -genkeypair -keystore mobe.keystore -storetype PKCS12 -alias mobe -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=MoBe Solitaire"
+```
+
+Choose a password when it asks. Then, in the GitHub repository's **Settings → Secrets and variables → Actions**, add two secrets:
+
+- `ANDROID_KEYSTORE_PASSWORD`: the password
+- `ANDROID_KEYSTORE`: the file as text. In PowerShell, this copies it: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\mobe.keystore")) | Set-Clipboard`
+
+Keep `mobe.keystore` and its password somewhere safe, and never commit the file. Without the secrets, builds are signed with a temporary key: they run fine, but each one must be uninstalled before the next can be installed, which erases your statistics.
+
+To try the phone layout on a computer, set the `SOLITAIRE_PHONE` environment variable to `1` and make the window tall and narrow.
 
 ## Picking a game
 
@@ -95,6 +117,16 @@ While it checks a new position, the last answer stays, dimmed. The solver looks 
 
 The clock **pauses** by itself after two minutes without input, and the cards are hidden while paused.
 
+On a phone:
+
+- **Tap** a card to send it to the best place, or **drag** it. It rises above your finger so you can see it.
+- **Touch and hold** a card to send it to its foundation.
+- **Tap** the stock to draw.
+- **Back** closes a panel, or leaves the game when nothing is open.
+- **Turn the phone on its side** for a wider table, which suits Spider and TriPeaks.
+
+The game saves itself when you switch to another app. The clock and the music stop until you come back.
+
 The window opens at a size that fits your screen, and everything adjusts when you resize or maximize it. Buttons and text follow Windows' display scaling (125%, 150%...) and are drawn at the screen's full resolution, but shrink if the window is too small for them.
 
 ### Settings
@@ -151,6 +183,7 @@ The files are kept in one folder:
 - Windows: `%APPDATA%\Solitaire`
 - Mac: `~/Library/Application Support/Solitaire`
 - Linux: `~/.config/Solitaire`
+- Android: the app's own folder, which uninstalling the app erases
 
 It holds `stats.txt` (statistics and settings), `current-game.txt` (the saved game in progress) and `sound-check.txt`. Setting the `SOLITAIRE_DIR` environment variable uses a different folder instead.
 
@@ -188,6 +221,8 @@ The `web` folder holds the page for a future browser version; it isn't set up fo
 - `src/board.rs`: card sizes and positions from the window size, scaled for high-resolution displays.
 - `src/cards.rs`: the card faces in the three card styles, including the pip layouts and the jack, queen and king pictures.
 - `src/draw.rs`: card paper, shadows, suit symbols, card backs, table colours and icons. Like the faces, everything is drawn from shapes, so there are no image files and the cards stay sharp at any size.
+- `src/phone.rs`: the touch layout switch, and talking to Android.
+- `android/`: the Android app: its Java activity, manifest, icon and build script.
 - `src/panels.rs`: the Game, Settings, Statistics and How to play panels.
 - `src/settings.rs`: settings, statistics and their files.
 - `src/effects.rs`: playing sounds and music, particles, and the win cascade.

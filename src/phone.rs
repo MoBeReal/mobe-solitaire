@@ -1,0 +1,79 @@
+//! What's different on a phone or tablet: the touch layout and wording, and talking to
+//! Android (pausing in the background, the Back button).
+//!
+//! To try the phone layout on a computer, set the SOLITAIRE_PHONE environment variable
+//! to 1 and make the window tall and narrow (or short and wide).
+
+use std::sync::OnceLock;
+
+/// Whether to use the touch layout: always on Android, never on a computer unless asked.
+pub fn is_phone() -> bool {
+    static PHONE: OnceLock<bool> = OnceLock::new();
+    *PHONE.get_or_init(|| cfg!(target_os = "android") || std::env::var_os("SOLITAIRE_PHONE").is_some())
+}
+
+/// The wording for a computer, or the one for a touch screen.
+pub fn wording<'a>(computer: &'a str, phone: &'a str) -> &'a str {
+    if is_phone() {
+        phone
+    } else {
+        computer
+    }
+}
+
+/// Whether the app is on screen. When it isn't, the game stops drawing, so it uses no
+/// battery in the background.
+pub fn on_screen() -> bool {
+    #[cfg(target_os = "android")]
+    return android::ON_SCREEN.load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(target_os = "android"))]
+    true
+}
+
+/// Ask for another frame. Android only draws when asked (see `window_conf`); everywhere
+/// else, frames keep coming by themselves.
+pub fn ask_for_next_frame() {
+    #[cfg(target_os = "android")]
+    macroquad::miniquad::window::schedule_update();
+}
+
+/// Go back to the home screen, as the Back button does when there's nothing to close.
+pub fn leave() {
+    #[cfg(target_os = "android")]
+    android::leave();
+}
+
+#[cfg(target_os = "android")]
+mod android {
+    use macroquad::miniquad::native::android::{attach_jni_env, ndk_sys, ndk_utils, ACTIVITY};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // Android's own libraries that miniquad (windows) and macroquad's sound use.
+    #[link(name = "android")]
+    #[link(name = "log")]
+    #[link(name = "OpenSLES")]
+    extern "C" {}
+
+    pub static ON_SCREEN: AtomicBool = AtomicBool::new(true);
+
+    /// Where the app starts (called by miniquad when the activity is created).
+    #[no_mangle]
+    pub extern "C" fn quad_main() {
+        crate::main();
+    }
+
+    /// `MainActivity.setOnScreen`: the app came to the front or left it.
+    #[no_mangle]
+    pub extern "C" fn Java_com_mobereal_solitaire_MainActivity_setOnScreen(_env: *mut ndk_sys::JNIEnv, _class: ndk_sys::jobject, on: ndk_sys::jboolean) {
+        ON_SCREEN.store(on != 0, Ordering::SeqCst);
+    }
+
+    pub fn leave() {
+        // SAFETY: called from the game's own thread, which is already attached to Java;
+        // `leave` is a method of MainActivity with no arguments.
+        unsafe {
+            let env = attach_jni_env();
+            ndk_utils::call_void_method!(env, ACTIVITY, "leave", "()V");
+        }
+    }
+}

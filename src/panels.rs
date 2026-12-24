@@ -6,6 +6,7 @@
 use crate::board::{Area, Board};
 use crate::draw::*;
 use crate::settings::{self, Animations, CardStyle};
+use crate::phone::{is_phone, wording};
 use crate::sound::Sfx;
 use crate::{format_money, format_time, App, Panel};
 use macroquad::prelude::*;
@@ -81,15 +82,45 @@ impl<'a, 'b> Rows<'a, 'b> {
     }
 
     /// The finished panel: as tall as its contents, centred below the header.
-    fn finish(mut self, panel: Area) -> (Area, Vec<Widget>) {
-        let h = self.y - panel.y + 10.0 * self.u;
-        let room = screen_height() - self.b.header_h;
-        let y = self.b.header_h + ((room - h) / 2.0).max(8.0 * self.u);
+    fn finish(mut self, mut panel: Area) -> (Area, Vec<Widget>) {
+        let mut h = self.y - panel.y + 10.0 * self.u;
+        let room = screen_height() - self.b.panel_top;
+        if h > room && is_phone() {
+            h = self.two_columns(&mut panel);
+        }
+        let y = self.b.panel_top + ((room - h) / 2.0).max(8.0 * self.u);
         let shift = y - panel.y;
         for w in &mut self.out {
             w.area.y += shift;
         }
         (Area { y, h, ..panel }, self.out)
+    }
+
+    /// Too tall for a phone on its side: move the lower half of the rows (below the title)
+    /// into a second column, widening the panel. Returns the new height.
+    fn two_columns(&mut self, panel: &mut Area) -> f32 {
+        let gap = 24.0 * self.u;
+        let first = self.out.iter().filter(|w| w.look != Look::Title).map(|w| w.area.y).fold(f32::MAX, f32::min);
+        // Start the second column at the row that leaves the taller column shortest.
+        let taller = |split: f32| (split - first).max(self.y - split);
+        let split = self.out.iter().map(|w| w.area.y).filter(|&y| y > first).fold(self.y, |best, y| if taller(y) < taller(best) { y } else { best });
+        let wide = 2.0 * self.w + gap;
+        for w in &mut self.out {
+            if w.look == Look::Title {
+                w.area.w = wide;
+            } else if w.area.y >= split - 0.5 {
+                w.area.x += self.w + gap;
+                w.area.y -= split - first;
+            }
+        }
+        let widened = self.w + gap;
+        panel.w += widened;
+        panel.x -= widened / 2.0;
+        for w in &mut self.out {
+            w.area.x -= widened / 2.0;
+        }
+        let bottom = self.out.iter().map(|w| w.area.y + w.area.h).fold(0.0, f32::max);
+        bottom - panel.y + 14.0 * self.u
     }
 
     fn push(&mut self, area: Area, look: Look, text: impl Into<String>, action: Action) {
@@ -203,9 +234,12 @@ impl App {
     /// The panel's frame: centred below the header, as tall as it needs.
     fn panel_area(&self, b: &Board, width: f32, height: f32) -> Area {
         let (sw, sh) = (screen_width(), screen_height());
+        // On a phone, always as wide as an upright one allows (on its side there may be two
+        // columns of this width).
+        let width = if is_phone() { 378.0 } else { width };
         let w = (width * b.ui).min(sw - 20.0 * b.ui);
-        let h = (height * b.ui).min(sh - b.header_h - 16.0 * b.ui);
-        Area { x: (sw - w) / 2.0, y: b.header_h + ((sh - b.header_h - h) / 2.0).max(8.0 * b.ui), w, h }
+        let h = (height * b.ui).min(sh - b.panel_top - 16.0 * b.ui);
+        Area { x: (sw - w) / 2.0, y: b.panel_top + ((sh - b.panel_top - h) / 2.0).max(8.0 * b.ui), w, h }
     }
 
     fn widgets(&self, b: &Board) -> (Area, Vec<Widget>) {
@@ -242,7 +276,7 @@ impl App {
                 r.choice("Spider: suits", &[("1", Action::Suits(1), o.spider_suits == 1), ("2", Action::Suits(2), o.spider_suits == 2), ("4", Action::Suits(4), o.spider_suits == 4)]);
                 r.on_off("Winnable deals only", s.winnable, Action::Winnable);
                 r.on_off("Show if winnable", s.show_winnable, Action::ShowWinnable);
-                r.on_off("Auto-move to foundations", s.auto_move, Action::AutoMove);
+                r.on_off(wording("Auto-move to foundations", "Auto-move cards"), s.auto_move, Action::AutoMove);
                 r.volume("Music", s.music, Action::Music, s.music_volume, Action::MusicVolume);
                 r.volume("Sound effects", s.sound, Action::Sound, s.sound_volume, Action::SoundVolume);
                 r.choice(
@@ -298,7 +332,7 @@ impl App {
                 r.stat("Sound", if self.sound_working { "Working" } else { "Not working" }.to_string());
                 r.note(&self.sound_status);
                 r.gap(4.0);
-                let reset = if self.confirm_reset { "Click again to reset" } else { "Reset these statistics" };
+                let reset = if self.confirm_reset { wording("Click again to reset", "Tap to confirm") } else { wording("Reset these statistics", "Reset") };
                 r.buttons(&[("Play test sound", Action::TestSound, false), (reset, Action::ResetStats, false)]);
                 r.buttons(&[("Close", Action::Close, false)]);
                 r.finish(panel)
@@ -308,11 +342,17 @@ impl App {
                 let mut r = Rows::new(b, &panel);
                 let v = self.game.variant();
                 r.title(&format!("How to play {}", v.name()));
-                r.note(&v.rules().join(" "));
+                let rules = v.rules().join(" ");
+                r.note(&if is_phone() { rules.replace("Click", "Tap").replace("click", "tap") } else { rules });
                 r.gap(10.0);
-                r.note("Drag cards, or click a card to send it to the best place. Right-click a card to send it to its foundation.");
-                r.note("Keyboard: the arrow keys choose a card, and Enter (or Space) picks it up and puts it down.");
-                r.note("Keys: D draw, U undo, Y redo, H hint, A auto, F finish, N new game, R restart, P pause, M music, S sound effects, Esc closes panels.");
+                if is_phone() {
+                    r.note("Drag cards, or tap a card to send it to the best place. Touch and hold a card to send it to its foundation. Tap the stock to draw.");
+                    r.note("Turn the phone on its side for a wider table.");
+                } else {
+                    r.note("Drag cards, or click a card to send it to the best place. Right-click a card to send it to its foundation.");
+                    r.note("Keyboard: the arrow keys choose a card, and Enter (or Space) picks it up and puts it down.");
+                    r.note("Keys: D draw, U undo, Y redo, H hint, A auto, F finish, N new game, R restart, P pause, M music, S sound effects, Esc closes panels.");
+                }
                 r.gap(10.0);
                 r.buttons(&[("Close", Action::Close, false)]);
                 r.finish(panel)
@@ -325,7 +365,7 @@ impl App {
         let (sw, sh) = (screen_width(), screen_height());
         let theme = b.style.theme;
         let u = b.ui;
-        draw_rectangle(0.0, b.header_h, sw, sh - b.header_h, DIM_SCREEN);
+        draw_rectangle(0.0, b.panel_top, sw, sh - b.panel_top, DIM_SCREEN);
         let (panel, widgets) = self.widgets(b);
         rounded_rect(panel.x, panel.y, panel.w, panel.h, 14.0 * u, theme.panel);
         for w in &widgets {

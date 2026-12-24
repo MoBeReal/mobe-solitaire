@@ -100,7 +100,8 @@ impl Default for Settings {
             back: 0,
             four_colour: false,
             large_text: false,
-            card_style: CardStyle::Classic,
+            // Cards are small on a phone, so start with the large rank and suit there.
+            card_style: if cfg!(target_os = "android") { CardStyle::LargeIndex } else { CardStyle::Classic },
         }
     }
 }
@@ -345,7 +346,7 @@ pub fn clear_game() {
 // Dates, for the daily challenge
 // ---------------------------------------------------------------------------
 
-/// Today's date on this computer, as a number like 20261211.
+/// Today's date on this computer or phone, as a number like 20261211.
 pub fn today() -> u32 {
     #[cfg(windows)]
     {
@@ -369,7 +370,30 @@ pub fn today() -> u32 {
         unsafe { GetLocalTime(&mut t) };
         t.year as u32 * 10_000 + t.month as u32 * 100 + t.day as u32
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        // The first fields of C's `struct tm`; the rest is only there to leave room.
+        #[repr(C)]
+        struct Tm {
+            sec: i32,
+            min: i32,
+            hour: i32,
+            day: i32,
+            month: i32, // 0 = January
+            year: i32,  // since 1900
+            rest: [u64; 8],
+        }
+        extern "C" {
+            fn localtime_r(time: *const i64, out: *mut Tm) -> *mut Tm;
+        }
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let mut t = Tm { sec: 0, min: 0, hour: 0, day: 1, month: 0, year: 70, rest: [0; 8] };
+        // SAFETY: reads the time and fills in the structure, which is large enough. (The
+        // app is 64-bit only, where C's time_t is an i64.)
+        unsafe { localtime_r(&secs, &mut t) };
+        (t.year + 1900) as u32 * 10_000 + (t.month + 1) as u32 * 100 + t.day as u32
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         // Elsewhere: the date in UTC.
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

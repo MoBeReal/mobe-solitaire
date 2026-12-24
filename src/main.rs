@@ -17,10 +17,12 @@ mod draw;
 mod effects;
 mod icon;
 mod panels;
+mod phone;
 mod settings;
 mod sound;
 
-use board::{Area, Board, Key, Placed, BUTTON_LABEL_SIZE, HEADER_LABELS};
+use board::{Area, Board, Key, Placed, Shape, BUTTON_LABEL_SIZE, HEADER_LABELS};
+use phone::wording;
 use draw::*;
 use effects::{Cascade, CascadeState, Effect, Fx, Particles, Sounds};
 use macroquad::prelude::*;
@@ -37,6 +39,8 @@ const FLIP_TIME: f64 = 0.22;
 const DEAL_STAGGER: f64 = 0.028;
 const AUTO_STAGGER: f64 = 0.035;
 const MESSAGE_TIME: f64 = 3.5;
+/// On a touch screen, holding a card this long sends it to its foundation.
+const HOLD_TIME: f64 = 0.45;
 /// How long the Undo button's warning lasts, in seconds.
 const UNDO_ALERT_TIME: f64 = 6.0;
 /// Seconds between moves when the game finishes itself (shorter with faster animations).
@@ -50,7 +54,8 @@ const FONT_BYTES: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
 
 fn window_conf() -> Conf {
     let (width, height) = start_size();
-    Conf {
+    #[allow(unused_mut)]
+    let mut conf = Conf {
         window_title: "MoBe Solitaire".to_owned(),
         window_width: width,
         window_height: height,
@@ -59,7 +64,14 @@ fn window_conf() -> Conf {
         sample_count: 4, // smooth edges
         icon: Some(make_icon()),
         ..Default::default()
+    };
+    // On Android, draw only when asked to (the main loop asks after each frame while the
+    // app is on screen). Otherwise it would keep the processor busy in the background.
+    #[cfg(target_os = "android")]
+    {
+        conf.platform.blocking_event_loop = true;
     }
+    conf
 }
 
 /// The window size to start with: 1100 x 820, or smaller so it fits on the screen.
@@ -238,6 +250,7 @@ struct Drag {
     grab: Vec2,  // where on the card the mouse grabbed it
     begin: Vec2, // mouse position when the button went down
     moved: bool, // false while it's still just a click
+    since: f64,  // when the button went down
 }
 
 /// What's under the mouse.
@@ -258,7 +271,7 @@ impl Note<'_> {
     fn text(&self) -> &str {
         match self {
             Note::Text(t) => t,
-            Note::Finish => "Finish the game (F)",
+            Note::Finish => wording("Finish the game (F)", "Finish the game"),
         }
     }
 }
@@ -954,6 +967,8 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let game = self.game.clone();
+        // A phone runs on a battery, so it gives up on hard positions sooner.
+        let deep = if phone::is_phone() { solver::DEEP_BUDGET / 4 } else { solver::DEEP_BUDGET };
         let stopped = stop.clone();
         std::thread::spawn(move || {
             let quick = solver::Plan::search_until(&game, solver::DEFAULT_BUDGET, &stopped);
@@ -964,7 +979,7 @@ impl App {
             if tx.send((quick, false)).is_err() || stopped.load(std::sync::atomic::Ordering::Relaxed) {
                 return;
             }
-            let _ = tx.send((solver::Plan::search_until(&game, solver::DEEP_BUDGET, &stopped), true));
+            let _ = tx.send((solver::Plan::search_until(&game, deep, &stopped), true));
         });
         self.planner = Some(Planner { layout, rx, stop, deep: false });
     }
@@ -1100,7 +1115,7 @@ impl App {
 
     fn stop_finish(&mut self) {
         self.finishing = false;
-        self.say("Stopped. Carry on by hand, or press F to finish.");
+        self.say(wording("Stopped. Carry on by hand, or press F to finish.", "Stopped. Tap Finish to carry on."));
     }
 
     /// While finishing: the next move of the winning line, one after another.
@@ -1151,6 +1166,14 @@ impl App {
         }
     }
 
+    /// Back on screen after `seconds` in the background, which don't count as playing time.
+    fn back_from_background(&mut self, seconds: f64) {
+        self.last_input = get_time();
+        if self.paused_at.is_none() && self.started_at.is_some() && self.won_at.is_none() {
+            self.paused_total += seconds;
+        }
+    }
+
     fn toggle_pause(&mut self) {
         let now = get_time();
         match self.paused_at.take() {
@@ -1194,6 +1217,9 @@ impl App {
     // ----- Finding things under the mouse ----------------------------------
 
     fn buttons(&self, b: &Board) -> Vec<(Button, Area, String)> {
+        if b.shape != Shape::Window {
+            return self.phone_buttons(b);
+        }
         let size = BUTTON_LABEL_SIZE * b.ui;
         let mut x = 10.0 * b.ui;
         let mut out = Vec::new();
@@ -1211,6 +1237,40 @@ impl App {
     }
 
     /// The card (or stock) under the mouse.
+    /// The same buttons in a grid: two rows of five along the bottom of an upright phone,
+    /// or five rows of two on the right of one on its side.
+    fn phone_buttons(&self, b: &Board) -> Vec<(Button, Area, String)> {
+        // Upright, the row nearest the thumb has the buttons used most.
+        const UPRIGHT: [Button; 10] =
+            [Button::Pause, Button::Stats, Button::Settings, Button::Music, Button::Sound, Button::Game, Button::Undo, Button::Redo, Button::Hint, Button::Auto];
+        const SIDEWAYS: [Button; 10] =
+            [Button::Music, Button::Sound, Button::Pause, Button::Settings, Button::Stats, Button::Game, Button::Auto, Button::Hint, Button::Redo, Button::Undo];
+        let (u, t) = (b.ui, b.table);
+        let gap = 6.0 * u;
+        let (order, cols, space) = if b.shape == Shape::Upright {
+            (UPRIGHT, 5, Area { x: 8.0 * u, y: t.y + t.h + gap, w: t.w - 16.0 * u, h: screen_height() - t.y - t.h - 2.0 * gap })
+        } else {
+            let top = 122.0 * u; // below the information
+            (SIDEWAYS, 2, Area { x: t.w + 4.0 * u, y: top, w: screen_width() - t.w - 12.0 * u, h: screen_height() - top - 8.0 * u })
+        };
+        let rows = order.len() / cols;
+        let w = (space.w - gap * (cols as f32 - 1.0)) / cols as f32;
+        let h = (space.h - gap * (rows as f32 - 1.0)) / rows as f32;
+        order
+            .iter()
+            .enumerate()
+            .map(|(i, &button)| {
+                let label = match button {
+                    Button::Pause if self.paused_at.is_some() => "Resume",
+                    Button::Settings | Button::Music | Button::Sound => "",
+                    _ => HEADER_LABELS[BUTTONS.iter().position(|&x| x == button).unwrap()],
+                };
+                let area = Area { x: space.x + (i % cols) as f32 * (w + gap), y: space.y + (i / cols) as f32 * (h + gap), w, h };
+                (button, area, label.to_string())
+            })
+            .collect()
+    }
+
     fn hit(&self, b: &Board, m: Vec2) -> Option<Hit> {
         let piles = self.game.piles();
         for pile in (0..piles.len()).rev() {
@@ -1403,7 +1463,7 @@ impl App {
         }
         if self.paused_at.is_none() && self.started_at.is_some() && self.won_at.is_none() && now - self.last_input > IDLE_PAUSE {
             self.toggle_pause();
-            self.say("Paused because you stepped away. Click or press P to continue.");
+            self.say(wording("Paused because you stepped away. Click or press P to continue.", "Paused because you stepped away."));
         }
 
         // Winning: record it, and start the celebration once the cards have settled.
@@ -1458,6 +1518,19 @@ impl App {
 
     fn keyboard_input(&mut self, b: &Board) {
         if self.drag.is_some() || self.pending.is_some() {
+            return;
+        }
+        // Android's Back button: close or let go of whatever is open, or else leave.
+        if is_key_pressed(KeyCode::Back) {
+            if self.panel != Panel::None {
+                self.panel = Panel::None;
+            } else if self.finishing {
+                self.stop_finish();
+            } else if self.paused_at.is_some() {
+                self.toggle_pause();
+            } else {
+                phone::leave();
+            }
             return;
         }
         if self.finishing && get_last_key_pressed().is_some() {
@@ -1534,7 +1607,9 @@ impl App {
                     return;
                 }
             }
-            let button = self.buttons(b).into_iter().find(|(_, area, _)| area.contains(m));
+            // On a phone, an open panel covers the buttons.
+            let covered = b.shape != Shape::Window && self.panel != Panel::None;
+            let button = self.buttons(b).into_iter().find(|(_, area, _)| !covered && area.contains(m));
             if let Some((button, _, _)) = button {
                 self.press(b, button);
                 return;
@@ -1555,6 +1630,9 @@ impl App {
                 return;
             }
             if self.won_at.is_some() {
+                if b.shape != Shape::Window && matches!(self.cascade, CascadeState::Done) && self.win_button(b).contains(m) {
+                    self.new_game(b, self.game.variant(), None, None);
+                }
                 return;
             }
             self.selected = None;
@@ -1564,7 +1642,7 @@ impl App {
                     let cards = self.game.piles()[pile][start..].to_vec();
                     let keys: HashSet<Key> = cards.iter().map(|c| c.key()).collect();
                     self.anims.retain(|a| !keys.contains(&a.card.key()));
-                    self.drag = Some(Drag { pile, start, cards, grab: m - pos, begin: m, moved: false });
+                    self.drag = Some(Drag { pile, start, cards, grab: m - pos, begin: m, moved: false, since: get_time() });
                     self.sfx(Sfx::Pick, 0.7);
                 }
                 None => {}
@@ -1587,9 +1665,20 @@ impl App {
         }
 
         if let Some(drag) = &mut self.drag {
-            if (m - drag.begin).length() > 5.0 * b.ui {
+            // Fingers are less steady than a mouse.
+            let steady = if b.shape == Shape::Window { 5.0 } else { 9.0 };
+            if !drag.moved && (m - drag.begin).length() > steady * b.ui {
                 drag.moved = true;
+                if b.shape != Shape::Window {
+                    drag.grab.y += b.ch * 0.25; // lift the cards clear of the finger
+                }
             }
+        }
+        // Touch and hold does what right-clicking does.
+        let held = self.drag.as_ref().filter(|d| b.shape != Shape::Window && !d.moved && get_time() - d.since > HOLD_TIME).map(|d| (d.pile, d.start));
+        if let Some((pile, start)) = held {
+            self.drag = None;
+            self.foundation_move(b, pile, start);
         }
 
         if is_mouse_button_released(MouseButton::Left) {
@@ -1660,13 +1749,12 @@ impl App {
         let theme = b.style.theme;
         clear_background(theme.table);
         let now = get_time();
-        let (mx, my) = mouse_position();
-        let m = vec2(mx, my);
+        let m = pointer();
 
         if self.pending.is_some() {
             self.draw_header(b, m);
-            let c = vec2(screen_width() / 2.0, screen_height() / 2.0);
-            b.text_centered("Shuffling for a deal you can win...", c.x, c.y, 24.0 * b.ui, TEXT_LIGHT);
+            let c = b.table.centre();
+            b.text_fit("Shuffling for a deal you can win...", &Area { x: b.table.x, y: c.y - 20.0 * b.ui, w: b.table.w, h: 40.0 * b.ui }, 24.0 * b.ui, TEXT_LIGHT);
             let dots = ((now * 3.0) as usize) % 4;
             b.text_centered(&".".repeat(dots), c.x, c.y + 30.0 * b.ui, 24.0 * b.ui, TEXT_SOFT);
             return;
@@ -1849,7 +1937,15 @@ impl App {
 
     fn draw_header(&self, b: &Board, m: Vec2) {
         let theme = b.style.theme;
-        draw_rectangle(0.0, 0.0, screen_width(), b.header_h, theme.header);
+        match b.shape {
+            Shape::Window => draw_rectangle(0.0, 0.0, screen_width(), b.header_h, theme.header),
+            Shape::Upright => {
+                draw_rectangle(0.0, 0.0, screen_width(), b.header_h, theme.header);
+                let y = b.table.y + b.table.h;
+                draw_rectangle(0.0, y, screen_width(), screen_height() - y, theme.header);
+            }
+            Shape::Sideways => draw_rectangle(b.table.w, 0.0, screen_width() - b.table.w, screen_height(), theme.header),
+        }
         let size = BUTTON_LABEL_SIZE * b.ui;
         let buttons = self.buttons(b);
         for (button, area, label) in &buttons {
@@ -1895,6 +1991,10 @@ impl App {
                 _ => b.text_centered(label, area.x + area.w / 2.0, area.y + area.h / 2.0, size, text_colour),
             }
         }
+        if b.shape != Shape::Window {
+            self.draw_phone_info(b);
+            return;
+        }
         // On the right: the game's name and number, or moves and time if this game
         // has no free spot on the table for them.
         let end = buttons.last().map(|(_, a, _)| a.x + a.w).unwrap_or(0.0);
@@ -1911,23 +2011,9 @@ impl App {
         }
         choices.push(name);
         choices.push(self.game.variant().name().to_string());
-        // Before the name, whether the game can be won: a coloured dot and a word. While
-        // a new position is being checked, the last answer stays, dimmed.
+        // Before the name, whether the game can be won: a coloured dot and a word.
         let small = size * 0.9;
-        let outlook = if self.shows_outlook() {
-            match self.outlook() {
-                Some(o) => {
-                    self.last_outlook.set(Some(o));
-                    Some((o.label(), o.colour(), 1.0))
-                }
-                None => match self.last_outlook.get() {
-                    Some(o) => Some((o.label(), o.colour(), 0.45)),
-                    None => Some(("Checking", TEXT_SOFT, 0.6)),
-                },
-            }
-        } else {
-            None
-        };
+        let outlook = self.outlook_shown();
         let outlook_w = outlook.map_or(0.0, |(label, _, _)| b.text_size(label, small).width + 14.0 * b.ui);
         let gap = 18.0 * b.ui;
         let mut fits = choices.iter().find(|t| b.text_size(t, size).width + outlook_w + gap <= room);
@@ -1951,6 +2037,71 @@ impl App {
     }
 
     /// Moves, score, time (and the game's own note) in the free spot on the table.
+    /// The game's name, whether it can be won, moves, score and time: across the top of an
+    /// upright phone, or at the top of the strip on the right.
+    fn draw_phone_info(&self, b: &Board) {
+        let u = b.ui;
+        let name = match self.daily {
+            Some(d) => format!("Daily, {}", settings::short_date(d)),
+            None => self.game.variant().name().to_string(),
+        };
+        let mut facts = vec![format!("Moves {}", self.game.moves())];
+        facts.extend(self.score_text().map(|s| format!("Score {}", s)));
+        facts.push(format_time(self.elapsed()));
+        facts.extend(self.game.status());
+        let outlook = self.outlook_shown();
+        let dot = |x: f32, y: f32, size: f32| {
+            if let Some((label, colour, alpha)) = outlook {
+                draw_circle(x + 4.0 * u, y, 4.0 * u, with_alpha(colour, alpha));
+                let w = b.text_size(label, size).width;
+                b.text_centered(label, x + 13.0 * u + w / 2.0, y, size, with_alpha(colour, alpha * 0.9));
+            }
+        };
+        if b.shape == Shape::Upright {
+            let w = b.text_size(&name, 17.0 * u).width;
+            b.text_centered(&name, 12.0 * u + w / 2.0, 16.0 * u, 17.0 * u, TEXT_LIGHT);
+            if let Some((label, _, _)) = outlook {
+                dot(screen_width() - 25.0 * u - b.text_size(label, 14.0 * u).width, 16.0 * u, 14.0 * u);
+            }
+            // The facts, spread evenly.
+            let size = 14.0 * u;
+            let each = screen_width() / facts.len() as f32;
+            for (i, f) in facts.iter().enumerate() {
+                b.text_fit(f, &Area { x: i as f32 * each, y: 28.0 * u, w: each, h: 18.0 * u }, size, TEXT_SOFT);
+            }
+        } else {
+            let (x, w) = (b.table.w, screen_width() - b.table.w);
+            b.text_fit(&name, &Area { x, y: 8.0 * u, w, h: 22.0 * u }, 17.0 * u, TEXT_LIGHT);
+            if let Some((label, _, _)) = outlook {
+                let size = 13.0 * u;
+                dot(x + (w - 13.0 * u - b.text_size(label, size).width) / 2.0, 39.0 * u, size);
+            }
+            for (i, f) in facts.iter().enumerate() {
+                // Two to a line.
+                let cell = Area { x: x + (i % 2) as f32 * w / 2.0, y: (52.0 + (i / 2) as f32 * 22.0) * u, w: w / 2.0, h: 20.0 * u };
+                b.text_fit(f, &cell, 13.0 * u, TEXT_SOFT);
+            }
+        }
+    }
+
+    /// The note on whether the game can be won: its text, colour and strength. While a new
+    /// position is being checked, the last answer stays, dimmed.
+    fn outlook_shown(&self) -> Option<(&'static str, Color, f32)> {
+        if !self.shows_outlook() {
+            return None;
+        }
+        Some(match self.outlook() {
+            Some(o) => {
+                self.last_outlook.set(Some(o));
+                (o.label(), o.colour(), 1.0)
+            }
+            None => match self.last_outlook.get() {
+                Some(o) => (o.label(), o.colour(), 0.45),
+                None => ("Checking", TEXT_SOFT, 0.6),
+            },
+        })
+    }
+
     fn draw_scoreboard(&self, b: &Board) {
         let Some(mut area) = b.info_area() else { return };
         // Stay clear of any cards spreading into the spot (Klondike's draw-3 waste fan).
@@ -2006,27 +2157,27 @@ impl App {
         } else if self.won_at.is_some() {
             return None;
         } else if self.finishing {
-            Note::Text("Finishing the game... (click or press a key to stop)")
+            Note::Text(wording("Finishing the game... (click or press a key to stop)", "Finishing the game... (tap to stop)"))
         } else if self.selected.is_some() {
             Note::Text("Move to where the cards should go and press Enter (Esc lets go).")
         } else if self.ready_to_finish() {
             Note::Finish
         } else if self.game.can_auto_finish() {
-            Note::Text("Everything is in order. Press Auto (or A) to finish.")
+            Note::Text(wording("Everything is in order. Press Auto (or A) to finish.", "Everything is in order. Tap Auto to finish."))
         } else if self.stuck {
             Note::Text("No useful moves left. Try Undo, or start a new game.")
         } else if !self.sound_working && now < 12.0 {
-            Note::Text("Sound isn't working on this computer. Open Stats for details.")
+            Note::Text(wording("Sound isn't working on this computer. Open Stats for details.", "Sound isn't working. Open Stats for details."))
         } else {
             return None;
         };
         let text = note.text();
-        let room = screen_width() - 60.0 * b.ui;
+        let room = b.table.w - if b.shape == Shape::Window { 60.0 } else { 44.0 } * b.ui;
         let natural = b.text_size(text, 19.0 * b.ui).width;
         let size = 19.0 * b.ui * (room / natural).min(1.0);
         let w = b.text_size(text, size).width + 36.0 * b.ui;
         let h = 38.0 * b.ui;
-        let area = Area { x: (screen_width() - w) / 2.0, y: screen_height() - h - 10.0 * b.ui, w, h };
+        let area = Area { x: b.table.x + (b.table.w - w) / 2.0, y: b.table.y + b.table.h - h - 10.0 * b.ui, w, h };
         Some((note, area, size))
     }
 
@@ -2036,7 +2187,7 @@ impl App {
         let Some((note, a, size)) = self.note(b, now) else { return };
         let theme = b.style.theme;
         let colour = match note {
-            Note::Finish if a.contains(mouse_position().into()) => theme.button_hover,
+            Note::Finish if a.contains(pointer()) => theme.button_hover,
             Note::Finish => theme.button_on,
             Note::Text(_) => theme.panel,
         };
@@ -2045,24 +2196,26 @@ impl App {
     }
 
     fn draw_paused(&self, b: &Board) {
-        let (sw, sh) = (screen_width(), screen_height());
-        let (w, h) = ((420.0 * b.ui).min(sw - 40.0 * b.ui), 170.0 * b.ui);
-        let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
+        let (w, h) = ((420.0 * b.ui).min(b.table.w - 40.0 * b.ui), 170.0 * b.ui);
+        let middle = if b.shape == Shape::Window { vec2(screen_width() / 2.0, screen_height() / 2.0) } else { b.table.centre() };
+        let (x, y, cx) = (middle.x - w / 2.0, middle.y - h / 2.0, middle.x);
         rounded_rect(x, y, w, h, 16.0 * b.ui, b.style.theme.panel);
-        b.text_centered("Paused", sw / 2.0, y + 50.0 * b.ui, 40.0 * b.ui, HIGHLIGHT);
-        b.text_centered(&format!("Time so far: {}", format_time(self.elapsed())), sw / 2.0, y + 98.0 * b.ui, 20.0 * b.ui, TEXT_LIGHT);
-        b.text_centered("Click anywhere or press P to continue", sw / 2.0, y + 136.0 * b.ui, 17.0 * b.ui, TEXT_SOFT);
+        b.text_centered("Paused", cx, y + 50.0 * b.ui, 40.0 * b.ui, HIGHLIGHT);
+        b.text_centered(&format!("Time so far: {}", format_time(self.elapsed())), cx, y + 98.0 * b.ui, 20.0 * b.ui, TEXT_LIGHT);
+        b.text_centered(wording("Click anywhere or press P to continue", "Tap anywhere to continue"), cx, y + 136.0 * b.ui, 17.0 * b.ui, TEXT_SOFT);
     }
 
     fn draw_win_panel(&self, b: &Board) {
         let (sw, sh) = (screen_width(), screen_height());
         let u = b.ui;
-        draw_rectangle(0.0, b.header_h, sw, sh - b.header_h, DIM_SCREEN);
-        let (w, h) = ((470.0 * u).min(sw - 40.0 * u), 250.0 * u);
-        let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
+        let t = b.table;
+        draw_rectangle(t.x, t.y, t.w, t.h, DIM_SCREEN);
+        let (w, h) = ((470.0 * u).min(t.w - 40.0 * u), 250.0 * u);
+        let (x, y) = if b.shape == Shape::Window { ((sw - w) / 2.0, (sh - h) / 2.0) } else { (t.centre().x - w / 2.0, t.centre().y - h / 2.0) };
+        let mid = x + w / 2.0;
         rounded_rect(x, y, w, h, 16.0 * u, b.style.theme.panel);
         let title = if self.daily.is_some() { "Daily challenge done!" } else { "You won!" };
-        b.text_centered(title, sw / 2.0, y + 52.0 * u, 42.0 * u, HIGHLIGHT);
+        b.text_fit(title, &Area { x, y: y + 27.0 * u, w, h: 50.0 * u }, 42.0 * u, HIGHLIGHT);
         let area = |yy: f32| Area { x, y: y + yy * u - 15.0 * u, w, h: 30.0 * u };
         let name = format!("{} #{}", self.game.variant().name(), self.seed);
         b.text_fit(&format!("{}: {} moves in {}", name, self.game.moves(), format_time(self.elapsed())), &area(104.0), 21.0 * u, TEXT_LIGHT);
@@ -2075,7 +2228,19 @@ impl App {
             line = format!("Daily streak: {} day{}", self.stats.daily_streak, if self.stats.daily_streak == 1 { "" } else { "s" });
         }
         b.text_fit(&line, &area(142.0), 20.0 * u, TEXT_LIGHT);
-        b.text_fit("Press N for a new game, or open Game for something else", &area(200.0), 17.0 * u, TEXT_SOFT);
+        if b.shape == Shape::Window {
+            b.text_fit("Press N for a new game, or open Game for something else", &area(200.0), 17.0 * u, TEXT_SOFT);
+        } else {
+            let a = self.win_button(b);
+            rounded_rect(a.x, a.y, a.w, a.h, 8.0 * u, b.style.theme.button_on);
+            b.text_centered("New game", mid, a.y + a.h / 2.0, 19.0 * u, TEXT_LIGHT);
+        }
+    }
+
+    /// The New game button on the win panel (on a phone).
+    fn win_button(&self, b: &Board) -> Area {
+        let (u, c) = (b.ui, b.table.centre());
+        Area { x: c.x - 85.0 * u, y: c.y + 50.0 * u, w: 170.0 * u, h: 48.0 * u }
     }
 }
 
@@ -2090,6 +2255,15 @@ fn seed_option() -> Option<u64> {
     args.iter().position(|a| a == "--seed").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok())
 }
 
+/// Where the mouse is, for highlighting what's under it. On a touch screen there's only
+/// something there while a finger is down.
+fn pointer() -> Vec2 {
+    if phone::is_phone() && !is_mouse_button_down(MouseButton::Left) {
+        return vec2(-1.0e6, -1.0e6);
+    }
+    mouse_position().into()
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
     let font = load_ttf_font_from_bytes(FONT_BYTES).expect("the bundled font should load");
@@ -2100,6 +2274,7 @@ async fn main() {
         let blank = AnyGame::new(Variant::Klondike, 1, &Options::default());
         let b = Board::new(&font, &blank, style(&s));
         clear_background(Theme::new(s.table).table);
+        phone::ask_for_next_frame();
         b.text_centered("Shuffling the deck...", screen_width() / 2.0, screen_height() / 2.0, 26.0 * b.ui, TEXT_LIGHT);
         next_frame().await;
     }
@@ -2111,7 +2286,20 @@ async fn main() {
     };
     app.sound_working = sounds.working;
     app.sound_status = sounds.status.clone();
+    let mut away_since: Option<f64> = None;
     loop {
+        if phone::on_screen() {
+            if let Some(at) = away_since.take() {
+                app.back_from_background(get_time() - at);
+            }
+            phone::ask_for_next_frame();
+        } else if away_since.is_none() {
+            // Leaving the screen: save, since Android may close the app at any time. No
+            // more frames come after this one until the app is back.
+            away_since = Some(get_time());
+            app.save_current();
+            app.save_settings();
+        }
         let board = Board::new(&font, &app.game, app.style());
         app.update(&board, &mut sounds);
         // The game may have changed (a new deal or game): draw with a fresh layout.
