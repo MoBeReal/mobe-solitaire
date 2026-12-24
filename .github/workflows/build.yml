@@ -1,6 +1,6 @@
-# Builds and tests the game on Windows for every push. When a version tag such
-# as v0.7.4 is pushed, it also publishes a GitHub release with the .exe
-# attached.
+# Builds and tests the game on Windows, and builds the Android app, for every push.
+# When a version tag such as v0.8.0 is pushed, it also publishes a GitHub release with
+# the .exe and the .apk attached.
 
 name: Build
 
@@ -58,3 +58,62 @@ jobs:
         with:
           files: MoBeSolitaire-${{ github.ref_name }}-windows-x64.exe
           generate_release_notes: true
+
+  android:
+    runs-on: ubuntu-latest # comes with Java and the Android SDK and NDK
+    env:
+      SIGNING_KEY: ${{ secrets.ANDROID_KEYSTORE }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android
+
+      # A release must be signed with the permanent key, or phones will refuse to install
+      # the next one over it. Other builds can use a temporary key (see android/build.sh).
+      - name: Unpack the signing key
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/mobe.keystore"
+            echo "KEYSTORE=$RUNNER_TEMP/mobe.keystore" >> "$GITHUB_ENV"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "::error::Add the ANDROID_KEYSTORE secret before releasing (see the README)."
+            exit 1
+          else
+            echo "::warning::No ANDROID_KEYSTORE secret: this .apk is signed with a temporary key."
+          fi
+
+      - name: Build
+        run: bash android/build.sh
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+
+      - name: Name the .apk
+        run: |
+          name=${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+          cp android/out/MoBeSolitaire.apk "MoBeSolitaire-$name-android.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoBeSolitaire-android
+          path: MoBeSolitaire-*-android.apk
+          retention-days: 30
+
+  # Its own job, after the Windows one, so that only one at a time touches the release.
+  release-android:
+    needs: [windows, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MoBeSolitaire-android
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: MoBeSolitaire-${{ github.ref_name }}-android.apk
