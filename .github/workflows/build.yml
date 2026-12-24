@@ -63,6 +63,9 @@ jobs:
     runs-on: ubuntu-latest # comes with Java and the Android SDK and NDK
     env:
       SIGNING_KEY: ${{ secrets.ANDROID_KEYSTORE }}
+      # The SHA-256 of the signing key's certificate, which is public. The build stops if
+      # the key in the secrets is a different one. Change this if you use your own key.
+      SIGNING_CERT: 62beee0ada048f9355b7296cc04dc35162e31b185adfdeb72ebbc62bb97621b7
     steps:
       - uses: actions/checkout@v5
 
@@ -81,6 +84,7 @@ jobs:
           if [ -n "$SIGNING_KEY" ]; then
             echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/mobe.keystore"
             echo "KEYSTORE=$RUNNER_TEMP/mobe.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_CERT=$SIGNING_CERT" >> "$GITHUB_ENV"
           elif [ "${{ github.ref_type }}" = "tag" ]; then
             echo "::error::Add the ANDROID_KEYSTORE secret before releasing (see the README)."
             exit 1

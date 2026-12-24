@@ -48,6 +48,8 @@ Choose a password when it asks. Then, in the GitHub repository's **Settings → 
 - `ANDROID_KEYSTORE_PASSWORD`: the password
 - `ANDROID_KEYSTORE`: the file as text. In PowerShell, this copies it: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\mobe.keystore")) | Set-Clipboard`
 
+Then put the key's SHA-256 fingerprint in `SIGNING_CERT` in `.github/workflows/build.yml`, in lowercase and without colons (`keytool -list -keystore mobe.keystore` shows it). GitHub's build stops if the app is signed with any other key.
+
 Keep `mobe.keystore` and its password somewhere safe, and never commit the file. Without the secrets, builds are signed with a temporary key: they run fine, but each one must be uninstalled before the next can be installed, which erases your statistics.
 
 To try the phone layout on a computer, set the `SOLITAIRE_PHONE` environment variable to `1` and make the window tall and narrow.
