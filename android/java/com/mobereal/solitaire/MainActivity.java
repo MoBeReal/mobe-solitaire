@@ -1,6 +1,9 @@
 package com.mobereal.solitaire;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -19,6 +22,11 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 
 import quad_native.QuadNative;
 
@@ -65,6 +73,30 @@ public class MainActivity extends Activity {
         hideBars();
 
         QuadNative.activityOnCreate(this);
+        showLastCrash();
+    }
+
+    /** If the game crashed last time, show the note it left (src/phone.rs), once. */
+    private void showLastCrash() {
+        File file = new File(getFilesDir(), "crash.txt");
+        if (!file.exists()) {
+            return;
+        }
+        String note;
+        try {
+            note = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            note = e.toString();
+        }
+        file.delete();
+        final String text = note;
+        new AlertDialog.Builder(this)
+                .setTitle("The game stopped unexpectedly last time")
+                .setMessage(text)
+                .setPositiveButton("Copy", (dialog, which) ->
+                        getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("MoBe Solitaire", text)))
+                .setNegativeButton("Close", null)
+                .show();
     }
 
     /** Hide the status and navigation bars; swiping from an edge shows them for a moment. */
@@ -105,6 +137,22 @@ public class MainActivity extends Activity {
         // The Rust side can't start twice in one process. Everything was saved when the
         // app left the screen, so end the process; opening the app again starts a new one.
         Process.killProcess(Process.myPid());
+    }
+
+    // miniquad looks these up by name, and the app crashes if one it wants is missing. The
+    // game doesn't use them (it never types text, and is always full screen).
+    public void setFullScreen(boolean on) {
+        runOnUiThread(this::hideBars);
+    }
+
+    public void showKeyboard(boolean show) {
+    }
+
+    public String getClipboardText() {
+        return null;
+    }
+
+    public void setClipboardText(String text) {
     }
 
     /** Called by the game when Back is pressed and there's nothing to close. */

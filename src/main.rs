@@ -70,6 +70,9 @@ fn window_conf() -> Conf {
     #[cfg(target_os = "android")]
     {
         conf.platform.blocking_event_loop = true;
+        // MainActivity sets up the full screen itself. (On Android, miniquad's default is
+        // to ask the activity for it, through a method the activity must have.)
+        conf.fullscreen = false;
     }
     conf
 }
@@ -2266,6 +2269,7 @@ fn pointer() -> Vec2 {
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    phone::record_crashes();
     let font = load_ttf_font_from_bytes(FONT_BYTES).expect("the bundled font should load");
     let style = |s: &Settings| Style { theme: Theme::new(s.table), back: s.back, four_colour: s.four_colour, large_text: s.large_text, card_style: s.card_style };
     {

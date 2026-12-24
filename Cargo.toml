@@ -1,6 +1,6 @@
 [package]
 name = "mobe-solitaire"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 description = "Klondike, FreeCell, Spider, Pyramid and TriPeaks solitaire in one small program."
 repository = "https://github.com/MoBeReal/mobe-solitaire"

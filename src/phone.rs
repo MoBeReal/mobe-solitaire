@@ -37,6 +37,22 @@ pub fn ask_for_next_frame() {
     macroquad::miniquad::window::schedule_update();
 }
 
+/// If the game ever crashes on a phone, write down why: nobody sees a terminal there.
+/// MainActivity shows the note the next time the app opens.
+pub fn record_crashes() {
+    #[cfg(target_os = "android")]
+    {
+        let log = std::panic::take_hook(); // miniquad's, which writes to Android's log
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(dir) = std::env::var_os("SOLITAIRE_DIR") {
+                let note = format!("Version {}\n{}", env!("CARGO_PKG_VERSION"), info);
+                let _ = std::fs::write(std::path::Path::new(&dir).join("crash.txt"), note);
+            }
+            log(info);
+        }));
+    }
+}
+
 /// Go back to the home screen, as the Back button does when there's nothing to close.
 pub fn leave() {
     #[cfg(target_os = "android")]

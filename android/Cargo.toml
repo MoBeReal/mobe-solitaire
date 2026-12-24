@@ -3,7 +3,7 @@
 # Build it with android/build.sh; see the README.
 [package]
 name = "mobe-solitaire-android"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 description = "MoBe Solitaire for Android"
 license = "MIT"
