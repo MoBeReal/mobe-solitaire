@@ -10,6 +10,7 @@
 # Signing: Android only installs an update signed with the same key as the installed app.
 # Set KEYSTORE (a file) and KEYSTORE_PASSWORD to use your key. Without them, a temporary
 # key is made: fine for trying the app, but the next build won't install over it.
+# Set KEYSTORE_CERT too, to stop if the key isn't the one with that SHA-256 fingerprint.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -72,4 +73,8 @@ fi
 export KEYSTORE_PASSWORD
 "$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass env:KEYSTORE_PASSWORD --out "$OUT/MoBeSolitaire.apk" "$OUT/aligned.apk"
 "$TOOLS/apksigner" verify --print-certs "$OUT/MoBeSolitaire.apk" | grep -i "SHA-256" | head -1
+if [ -n "${KEYSTORE_CERT:-}" ]; then
+    "$TOOLS/apksigner" verify --print-certs "$OUT/MoBeSolitaire.apk" | grep -i "certificate SHA-256 digest: $KEYSTORE_CERT" > /dev/null ||
+        { echo "error: the app isn't signed with the key that KEYSTORE_CERT names" >&2; exit 1; }
+fi
 ls -l "$OUT/MoBeSolitaire.apk"
