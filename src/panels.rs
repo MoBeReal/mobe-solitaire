@@ -12,15 +12,20 @@ use crate::{format_money, format_time, App, Panel};
 use macroquad::prelude::*;
 use solitaire::games::Variant;
 use solitaire::Scoring;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     Nothing,
     Close,
+    Games,
     Choose(Variant),
     NewGame,
     Restart,
     Daily,
+    Calendar,
+    Month(i64),
+    PlayDay(u32),
     Rules,
     Draw(usize),
     Scoring(Scoring),
@@ -56,6 +61,8 @@ enum Look {
     Slider(f32),
     TableSwatch(usize, bool),
     BackSwatch(usize, bool),
+    WeekDay,
+    Day { won: bool, today: bool, open: bool },
 }
 
 struct Widget {
@@ -72,6 +79,8 @@ struct Rows<'a, 'b> {
     w: f32,
     y: f32,
     u: f32,
+    /// Where a second column should start, if there must be one (otherwise wherever suits).
+    split: Option<f32>,
     out: Vec<Widget>,
 }
 
@@ -81,7 +90,7 @@ const SLIDER_VALUE_W: f32 = 62.0;
 impl<'a, 'b> Rows<'a, 'b> {
     fn new(b: &'a Board<'b>, panel: &Area) -> Rows<'a, 'b> {
         let u = b.ui;
-        Rows { b, x: panel.x + 22.0 * u, w: panel.w - 44.0 * u, y: panel.y + 16.0 * u, u, out: Vec::new() }
+        Rows { b, x: panel.x + 22.0 * u, w: panel.w - 44.0 * u, y: panel.y + 16.0 * u, u, split: None, out: Vec::new() }
     }
 
     /// The finished panel: as tall as its contents, centred below the header.
@@ -106,7 +115,8 @@ impl<'a, 'b> Rows<'a, 'b> {
         let first = self.out.iter().filter(|w| w.look != Look::Title).map(|w| w.area.y).fold(f32::MAX, f32::min);
         // Start the second column at the row that leaves the taller column shortest.
         let taller = |split: f32| (split - first).max(self.y - split);
-        let split = self.out.iter().map(|w| w.area.y).filter(|&y| y > first).fold(self.y, |best, y| if taller(y) < taller(best) { y } else { best });
+        let best_split = || self.out.iter().map(|w| w.area.y).filter(|&y| y > first).fold(self.y, |best, y| if taller(y) < taller(best) { y } else { best });
+        let split = self.split.unwrap_or_else(best_split);
         let wide = 2.0 * self.w + gap;
         for w in &mut self.out {
             if w.look == Look::Title {
@@ -228,6 +238,31 @@ impl<'a, 'b> Rows<'a, 'b> {
         self.y += h + 2.0 * self.u;
     }
 
+    /// A month of daily challenges, a row per week from Monday. Always six rows, so that
+    /// what's below stays put from month to month.
+    fn month(&mut self, month: u32, today: u32, won: &BTreeSet<u32>) {
+        let gap = 5.0 * self.u;
+        let w = (self.w - 6.0 * gap) / 7.0;
+        let h = 36.0 * self.u;
+        let x = self.x;
+        let column = |i: usize| x + i as f32 * (w + gap);
+        for (i, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].iter().enumerate() {
+            self.push(Area { x: column(i), y: self.y, w, h: 20.0 * self.u }, Look::WeekDay, *name, Action::Nothing);
+        }
+        self.y += 24.0 * self.u;
+        let first = settings::weekday(month);
+        let days = settings::to_days(settings::next_month(month, 1)) - settings::to_days(month);
+        for k in 0..days as usize {
+            let date = month + k as u32;
+            let cell = first + k;
+            let a = Area { x: column(cell % 7), y: self.y + (cell / 7) as f32 * (h + gap), w, h };
+            let open = date <= today;
+            let look = Look::Day { won: won.contains(&date), today: date == today, open };
+            self.push(a, look, (k + 1).to_string(), if open { Action::PlayDay(date) } else { Action::Nothing });
+        }
+        self.y += 6.0 * (h + gap) + 3.0 * self.u;
+    }
+
     fn gap(&mut self, px: f32) {
         self.y += px * self.u;
     }
@@ -260,9 +295,10 @@ impl App {
                 r.gap(6.0);
                 r.buttons(&[("New game", Action::NewGame, false), ("Restart deal", Action::Restart, false)]);
                 let today = settings::today();
-                let done = self.stats.daily_last == today;
+                let done = self.stats.daily_days.contains(&today);
                 let daily = format!("Daily challenge, {}{}", settings::short_date(today), if done { "  (done)" } else { "" });
                 r.buttons(&[(&daily, Action::Daily, self.daily == Some(today))]);
+                r.buttons(&[("Past daily challenges", Action::Calendar, false)]);
                 r.buttons(&[("How to play", Action::Rules, false), ("Close", Action::Close, false)]);
                 r.finish(panel)
             }
@@ -382,6 +418,24 @@ impl App {
                 r.buttons(&[("Close", Action::Close, false)]);
                 r.finish(panel)
             }
+            Panel::Calendar => {
+                let panel = self.panel_area(b, 440.0, 520.0);
+                let mut r = Rows::new(b, &panel);
+                let (month, today) = (self.calendar_month, settings::today());
+                r.title(&format!("{} {}", settings::month_name(month), month / 10_000));
+                r.month(month, today, &self.stats.daily_days);
+                r.split = Some(r.y);
+                let name = |step: i64| settings::month_name(settings::next_month(month, step));
+                let (before, after) = (format!("\u{2039} {}", name(-1)), format!("{} \u{203a}", name(1)));
+                let turn = |step: i64| if self.can_turn_calendar(step) { Action::Month(step) } else { Action::Nothing };
+                r.buttons(&[(&before, turn(-1), false), (&after, turn(1), false)]);
+                let won = self.stats.daily_days.iter().filter(|d| *d / 100 == month / 100).count();
+                r.stat("Won this month", won.to_string());
+                r.note("Pick a day to play its challenge. Only those started on their own day count towards your streak.");
+                r.gap(4.0);
+                r.buttons(&[("Back", Action::Games, false), ("Close", Action::Close, false)]);
+                r.finish(panel)
+            }
             Panel::Leave => {
                 let panel = self.panel_area(b, 440.0, 220.0);
                 let mut r = Rows::new(b, &panel);
@@ -432,6 +486,23 @@ impl App {
                 Look::Value => {
                     let d = b.text_size(&w.text, size);
                     b.text(&w.text, a.x + a.w - d.width, a.y + a.h / 2.0 - d.height / 2.0 + d.offset_y, size, TEXT_LIGHT);
+                }
+                Look::Button { .. } if w.action == Action::Nothing => b.text_fit(&w.text, a, size, with_alpha(TEXT_SOFT, 0.45)),
+                Look::WeekDay => b.text_fit(&w.text, a, 13.0 * u, TEXT_SOFT),
+                Look::Day { open: false, .. } => b.text_fit(&w.text, a, size, with_alpha(TEXT_SOFT, 0.45)),
+                Look::Day { won, today, .. } => {
+                    if today {
+                        rounded_rect(a.x - 2.5 * u, a.y - 2.5 * u, a.w + 5.0 * u, a.h + 5.0 * u, 8.0 * u, HIGHLIGHT);
+                    }
+                    let colour = if a.contains(m) { theme.button_hover } else if won { theme.button_on } else { theme.button };
+                    rounded_rect(a.x, a.y, a.w, a.h, 6.0 * u, colour);
+                    if won {
+                        // The number moves over for a gold star.
+                        b.text_centered(&w.text, a.x + a.w * 0.34, a.y + a.h / 2.0, size, TEXT_LIGHT);
+                        b.text_centered("\u{2605}", a.x + a.w * 0.78, a.y + a.h / 2.0, 15.0 * u, HIGHLIGHT);
+                    } else {
+                        b.text_fit(&w.text, a, size, TEXT_LIGHT);
+                    }
                 }
                 Look::Button { on } => {
                     let colour = if on { theme.button_on } else if a.contains(m) { theme.button_hover } else { theme.button };
@@ -510,7 +581,19 @@ impl App {
         }
     }
 
-    /// Start a new game (`Choose`, `NewGame` or `Daily`), asking first if that would drop a
+    fn can_turn_calendar(&self, step: i64) -> bool {
+        let to = settings::next_month(self.calendar_month, step);
+        (settings::FIRST_DAILY..=settings::today()).contains(&to)
+    }
+
+    /// Show the month before (-1) or after (1) on the calendar.
+    pub fn turn_calendar(&mut self, step: i64) {
+        if self.can_turn_calendar(step) {
+            self.calendar_month = settings::next_month(self.calendar_month, step);
+        }
+    }
+
+    /// Start a new game (`Choose`, `NewGame`, `Daily` or `PlayDay`), asking first if that would drop a
     /// game in progress.
     pub fn start_or_ask(&mut self, b: &Board, action: Action) {
         if self.in_progress() {
@@ -525,6 +608,7 @@ impl App {
         match action {
             Action::Choose(v) => self.new_game(b, v, None, None),
             Action::Daily => self.new_game(b, Variant::Klondike, None, Some(settings::today())),
+            Action::PlayDay(date) => self.new_game(b, Variant::Klondike, None, Some(date)),
             _ => self.new_game(b, self.game.variant(), None, None),
         }
     }
@@ -548,6 +632,23 @@ impl App {
             }
             Action::Restart => {
                 self.restart(b);
+                return;
+            }
+            Action::Calendar => {
+                self.calendar_month = settings::today() / 100 * 100 + 1;
+                self.panel = Panel::Calendar;
+            }
+            Action::Games => self.panel = Panel::Game,
+            Action::Month(step) => {
+                self.turn_calendar(step);
+                return;
+            }
+            Action::PlayDay(date) => {
+                if self.daily == Some(date) && !self.game.is_won() {
+                    self.panel = Panel::None; // already playing it
+                } else {
+                    self.start_or_ask(b, action);
+                }
                 return;
             }
             Action::Rules => self.panel = Panel::Rules,

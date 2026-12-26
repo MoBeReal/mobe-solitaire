@@ -243,6 +243,7 @@ pub enum Panel {
     Settings,
     Stats,
     Rules,
+    Calendar,
     Leave, // asks before dropping a game in progress
 }
 
@@ -342,6 +343,8 @@ pub struct App {
     redo: Vec<AnyGame>,
     seed: u64,
     daily: Option<u32>, // the date, when this is the daily challenge
+    daily_late: bool,    // a past day's challenge, started after its day
+    calendar_month: u32, // the month the calendar shows (its first day)
     drag: Option<Drag>,
     anims: Vec<Anim>,
     cascade: CascadeState,
@@ -404,6 +407,8 @@ impl App {
             redo: Vec::new(),
             seed: 0,
             daily: None,
+            daily_late: false,
+            calendar_month: settings::today() / 100 * 100 + 1,
             drag: None,
             anims: Vec::new(),
             cascade: CascadeState::NotStarted,
@@ -553,6 +558,7 @@ impl App {
         self.pending = None;
         self.seed = seed;
         self.daily = daily;
+        self.daily_late = daily.is_some_and(|d| d != settings::today());
         self.game = AnyGame::new(variant, seed, &self.options_for(daily));
         self.initial = self.game.clone();
         self.history.clear();
@@ -598,13 +604,14 @@ impl App {
             return;
         }
         let text = format!(
-            "seed={}\nelapsed={}\ncounted={}\nrecorded={}\nhinted={}\ndaily={}\n{}---initial---\n{}{}",
+            "seed={}\nelapsed={}\ncounted={}\nrecorded={}\nhinted={}\ndaily={}\ndaily_late={}\n{}---initial---\n{}{}",
             self.seed,
             self.elapsed(),
             self.counted as u8,
             self.recorded as u8,
             self.hinted as u8,
             self.daily.unwrap_or(0),
+            self.daily_late as u8,
             self.game.save_text(),
             self.initial.save_text(),
             save_history(&self.history, &self.redo)
@@ -628,6 +635,7 @@ impl App {
         self.game = game;
         self.seed = head.num("seed").unwrap_or(0);
         self.daily = head.num::<u32>("daily").filter(|d| *d > 0);
+        self.daily_late = head.num::<u8>("daily_late") == Some(1);
         self.counted = head.num::<u8>("counted") == Some(1);
         self.recorded = head.num::<u8>("recorded") == Some(1);
         let hinted = head.num::<u8>("hinted");
@@ -686,14 +694,7 @@ impl App {
             self.stats.vegas_bank += score.unwrap_or(0);
         }
         if let Some(date) = self.daily {
-            let st = &mut self.stats;
-            if st.daily_last != date {
-                let yesterday = settings::from_days(settings::to_days(date) - 1);
-                st.daily_streak = if st.daily_last == yesterday { st.daily_streak + 1 } else { 1 };
-                st.daily_best = st.daily_best.max(st.daily_streak);
-                st.daily_wins += 1;
-                st.daily_last = date;
-            }
+            self.stats.daily_won(date, !self.daily_late);
         }
         self.save_settings();
         settings::clear_game();
@@ -1474,8 +1475,9 @@ impl App {
             if let Ok(seed) = p.rx.try_recv() {
                 let (variant, daily) = (p.variant, p.daily);
                 self.deal(b, variant, seed, daily);
-                if daily.is_some() {
-                    self.say(format!("Today's challenge: {}. Good luck!", settings::short_date(daily.unwrap_or(0))));
+                if let Some(date) = daily {
+                    let which = if self.daily_late { "Past challenge" } else { "Today's challenge" };
+                    self.say(format!("{}: {}. Good luck!", which, settings::date_with_year(date)));
                 }
             }
         }
@@ -1576,6 +1578,13 @@ impl App {
                 self.selected = None;
             }
             return;
+        }
+        if self.panel == Panel::Calendar {
+            if is_key_pressed(KeyCode::Left) {
+                self.turn_calendar(-1);
+            } else if is_key_pressed(KeyCode::Right) {
+                self.turn_calendar(1);
+            }
         }
         if self.panel != Panel::None {
             // A panel is open: only Esc and the mouse work, except to answer a question.
@@ -1980,7 +1989,7 @@ impl App {
         let buttons = self.buttons(b);
         for (button, area, label) in &buttons {
             let active = match button {
-                Button::Game => self.panel == Panel::Game,
+                Button::Game => matches!(self.panel, Panel::Game | Panel::Calendar),
                 Button::Stats => self.panel == Panel::Stats,
                 Button::Settings => self.panel == Panel::Settings,
                 Button::Pause => self.paused_at.is_some(),
@@ -2030,7 +2039,7 @@ impl App {
         let end = buttons.last().map(|(_, a, _)| a.x + a.w).unwrap_or(0.0);
         let room = screen_width() - end - 24.0 * b.ui;
         let name = match self.daily {
-            Some(d) => format!("Daily challenge, {}", settings::short_date(d)),
+            Some(d) => format!("Daily challenge, {}", settings::date_with_year(d)),
             None => format!("{} #{}", self.game.variant().name(), self.seed),
         };
         let mut choices = Vec::new();
@@ -2072,7 +2081,7 @@ impl App {
     fn draw_phone_info(&self, b: &Board) {
         let u = b.ui;
         let name = match self.daily {
-            Some(d) => format!("Daily, {}", settings::short_date(d)),
+            Some(d) => format!("Daily, {}", settings::date_with_year(d)),
             None => self.game.variant().name().to_string(),
         };
         let mut facts = vec![format!("Moves {}", self.game.moves())];
@@ -2254,7 +2263,9 @@ impl App {
             (Some(s), false) => format!("Score: {}", s),
             (None, _) => String::new(),
         };
-        if self.daily.is_some() {
+        if let (Some(date), true) = (self.daily, self.daily_late) {
+            line = format!("{}   (daily challenges won: {})", settings::date_with_year(date), self.stats.daily_wins);
+        } else if self.daily.is_some() {
             line = format!("Daily streak: {} day{}", self.stats.daily_streak, if self.stats.daily_streak == 1 { "" } else { "s" });
         }
         b.text_fit(&line, &area(142.0), 20.0 * u, TEXT_LIGHT);
