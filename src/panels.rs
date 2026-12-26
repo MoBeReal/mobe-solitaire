@@ -10,7 +10,7 @@ use crate::phone::{is_phone, wording};
 use crate::sound::Sfx;
 use crate::{format_money, format_time, App, Panel};
 use macroquad::prelude::*;
-use solitaire::games::Variant;
+use solitaire::games::{Options, Variant};
 use solitaire::Scoring;
 use std::collections::BTreeSet;
 
@@ -27,6 +27,15 @@ pub enum Action {
     Month(i64),
     PlayDay(u32),
     Rules,
+    ByNumber,
+    NumberGame(Variant),
+    NumberDraw(usize),
+    NumberScoring(Scoring),
+    NumberSuits(u8),
+    Digit(char),
+    EraseDigit,
+    ClearDigits,
+    PlayNumber,
     Draw(usize),
     Scoring(Scoring),
     Suits(u8),
@@ -51,12 +60,43 @@ pub enum Action {
     Leave,
 }
 
+/// Deal numbers have up to nine digits, like the ones the game picks itself.
+const MAX_DIGITS: usize = 9;
+
+/// The "Play a deal by number" panel: which game, which options and the number so far.
+pub struct NumberEntry {
+    pub variant: Variant,
+    pub options: Options,
+    digits: String,
+}
+
+impl NumberEntry {
+    pub fn new(variant: Variant, options: Options) -> NumberEntry {
+        NumberEntry { variant, options, digits: String::new() }
+    }
+
+    /// The number entered, if there is one.
+    pub fn number(&self) -> Option<u64> {
+        self.digits.parse().ok()
+    }
+
+    fn add(&mut self, digit: char) {
+        if self.digits == "0" {
+            self.digits.clear();
+        }
+        if digit.is_ascii_digit() && self.digits.len() < MAX_DIGITS {
+            self.digits.push(digit);
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
     Title,
     Label,
     Note,
     Value,
+    Entry { empty: bool },
     Button { on: bool },
     Slider(f32),
     TableSwatch(usize, bool),
@@ -179,6 +219,14 @@ impl<'a, 'b> Rows<'a, 'b> {
         self.y += 42.0 * self.u;
     }
 
+    /// The box showing the number being entered.
+    fn entry(&mut self, digits: &str) {
+        let a = Area { x: self.x, y: self.y, w: self.w, h: 40.0 * self.u };
+        let text = if digits.is_empty() { wording("Type the deal's number", "Enter the deal's number").to_string() } else { format!("#{}", digits) };
+        self.push(a, Look::Entry { empty: digits.is_empty() }, text, Action::Nothing);
+        self.y += 48.0 * self.u;
+    }
+
     /// A label on the left and a choice of options on the right.
     fn choice(&mut self, label: &str, items: &[(&str, Action, bool)]) {
         let h = 30.0 * self.u;
@@ -299,7 +347,43 @@ impl App {
                 let daily = format!("Daily challenge, {}{}", settings::short_date(today), if done { "  (done)" } else { "" });
                 r.buttons(&[(&daily, Action::Daily, self.daily == Some(today))]);
                 r.buttons(&[("Past daily challenges", Action::Calendar, false)]);
+                r.buttons(&[("Play a deal by number", Action::ByNumber, false)]);
                 r.buttons(&[("How to play", Action::Rules, false), ("Close", Action::Close, false)]);
+                if self.pending.is_none() {
+                    r.note(&format!("This deal: {}", self.deal_name()));
+                }
+                r.finish(panel)
+            }
+            Panel::Number => {
+                let panel = self.panel_area(b, 440.0, 560.0);
+                let mut r = Rows::new(b, &panel);
+                r.title("Play a deal by number");
+                let e = &self.entry;
+                for row in Variant::ALL.chunks(3) {
+                    let items: Vec<(&str, Action, bool)> = row.iter().map(|v| (v.name(), Action::NumberGame(*v), *v == e.variant)).collect();
+                    r.buttons(&items);
+                }
+                let o = &e.options;
+                match e.variant {
+                    Variant::Klondike => {
+                        r.choice("Draw", &[("1", Action::NumberDraw(1), o.draw_count == 1), ("3", Action::NumberDraw(3), o.draw_count == 3)]);
+                        r.choice(
+                            "Scoring",
+                            &[("Standard", Action::NumberScoring(Scoring::Standard), o.scoring == Scoring::Standard), ("Vegas", Action::NumberScoring(Scoring::Vegas), o.scoring == Scoring::Vegas)],
+                        );
+                    }
+                    Variant::Spider => {
+                        r.choice("Suits", &[("1", Action::NumberSuits(1), o.spider_suits == 1), ("2", Action::NumberSuits(2), o.spider_suits == 2), ("4", Action::NumberSuits(4), o.spider_suits == 4)]);
+                    }
+                    _ => {}
+                }
+                r.entry(&e.digits);
+                for row in [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]] {
+                    r.buttons(&row.map(|d| (d, Action::Digit(d.chars().next().unwrap_or('0')), false)));
+                }
+                r.buttons(&[("Clear", Action::ClearDigits, false), ("0", Action::Digit('0'), false), ("Erase", Action::EraseDigit, false)]);
+                r.gap(4.0);
+                r.buttons(&[("Play", Action::PlayNumber, e.number().is_some()), ("Close", Action::Close, false)]);
                 r.finish(panel)
             }
             Panel::Settings => {
@@ -487,6 +571,14 @@ impl App {
                     let d = b.text_size(&w.text, size);
                     b.text(&w.text, a.x + a.w - d.width, a.y + a.h / 2.0 - d.height / 2.0 + d.offset_y, size, TEXT_LIGHT);
                 }
+                Look::Entry { empty } => {
+                    rounded_rect(a.x, a.y, a.w, a.h, 6.0 * u, theme.slot);
+                    if empty {
+                        b.text_fit(&w.text, a, size, TEXT_SOFT);
+                    } else {
+                        b.text_fit(&w.text, a, 24.0 * u, HIGHLIGHT);
+                    }
+                }
                 Look::Button { .. } if w.action == Action::Nothing => b.text_fit(&w.text, a, size, with_alpha(TEXT_SOFT, 0.45)),
                 Look::WeekDay => b.text_fit(&w.text, a, 13.0 * u, TEXT_SOFT),
                 Look::Day { open: false, .. } => b.text_fit(&w.text, a, size, with_alpha(TEXT_SOFT, 0.45)),
@@ -557,6 +649,28 @@ impl App {
         self.act(b, action);
     }
 
+    /// Typing on the "Play a deal by number" panel.
+    pub fn number_keys(&mut self, b: &Board) {
+        // Typed characters suit every keyboard layout, but Android only sends keys.
+        while let Some(c) = get_char_pressed() {
+            self.entry.add(c);
+        }
+        if cfg!(target_os = "android") {
+            let row = [KeyCode::Key0, KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9];
+            for (digit, key) in ('0'..='9').zip(row) {
+                if is_key_pressed(key) {
+                    self.entry.add(digit);
+                }
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) {
+            self.entry.digits.pop();
+        }
+        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+            self.number_done(b);
+        }
+    }
+
     /// Dragging a volume slider.
     pub fn panel_drag(&mut self, b: &Board, m: Vec2) {
         let Some(slider) = self.slider else { return };
@@ -581,6 +695,16 @@ impl App {
         }
     }
 
+    /// Play on the "Play a deal by number" panel, once there is a number.
+    fn number_done(&mut self, b: &Board) {
+        if self.entry.number().is_some() {
+            self.start_or_ask(b, Action::PlayNumber);
+        } else {
+            self.sfx(Sfx::Bonk, 0.8);
+            self.say("Enter the deal's number first.");
+        }
+    }
+
     fn can_turn_calendar(&self, step: i64) -> bool {
         let to = settings::next_month(self.calendar_month, step);
         (settings::FIRST_DAILY..=settings::today()).contains(&to)
@@ -593,8 +717,8 @@ impl App {
         }
     }
 
-    /// Start a new game (`Choose`, `NewGame`, `Daily` or `PlayDay`), asking first if that would drop a
-    /// game in progress.
+    /// Start a new game (`Choose`, `NewGame`, `Daily`, `PlayDay` or `PlayNumber`), asking first if
+    /// that would drop a game in progress.
     pub fn start_or_ask(&mut self, b: &Board, action: Action) {
         if self.in_progress() {
             self.leaving = action;
@@ -608,6 +732,7 @@ impl App {
         match action {
             Action::Choose(v) => self.new_game(b, v, None, None),
             Action::Daily => self.new_game(b, Variant::Klondike, None, Some(settings::today())),
+            Action::PlayNumber => self.play_number(b),
             Action::PlayDay(date) => self.new_game(b, Variant::Klondike, None, Some(date)),
             _ => self.new_game(b, self.game.variant(), None, None),
         }
@@ -652,6 +777,25 @@ impl App {
                 return;
             }
             Action::Rules => self.panel = Panel::Rules,
+            Action::ByNumber => {
+                self.entry = NumberEntry::new(self.game.variant(), s.options);
+                while get_char_pressed().is_some() {} // forget keys typed before
+                self.panel = Panel::Number;
+                return;
+            }
+            Action::NumberGame(v) => self.entry.variant = v,
+            Action::NumberDraw(n) => self.entry.options.draw_count = n,
+            Action::NumberScoring(sc) => self.entry.options.scoring = sc,
+            Action::NumberSuits(n) => self.entry.options.spider_suits = n,
+            Action::Digit(d) => self.entry.add(d),
+            Action::EraseDigit => {
+                self.entry.digits.pop();
+            }
+            Action::ClearDigits => self.entry.digits.clear(),
+            Action::PlayNumber => {
+                self.number_done(b);
+                return;
+            }
             Action::Draw(n) => {
                 s.options.draw_count = n;
                 redeal = Some(Variant::Klondike);
