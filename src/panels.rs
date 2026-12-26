@@ -40,6 +40,7 @@ pub enum Action {
     Large(bool),
     CardStyle(settings::CardStyle),
     TestSound,
+    StatsLevel(Option<&'static str>),
     ResetStats,
 }
 
@@ -309,11 +310,22 @@ impl App {
                 let mut r = Rows::new(b, &panel);
                 let v = self.game.variant();
                 r.title(&format!("{} statistics", v.name()));
-                let g = self.stats.get(v);
+                let levels = v.levels();
+                let level = self.stats_level.filter(|_| levels.len() > 1);
+                if levels.len() > 1 {
+                    let mut items = vec![("All", Action::StatsLevel(None), level.is_none())];
+                    items.extend(levels.iter().map(|(key, label)| (*label, Action::StatsLevel(Some(key)), level == Some(*key))));
+                    r.buttons(&items);
+                }
+                let g = level.map_or_else(|| self.stats.get(v), |l| self.stats.get_level(v, l));
+                let (tracked_played, tracked_won) = self.stats.tracked(v);
                 let rate = (g.won * 100 + g.played / 2).checked_div(g.played).unwrap_or(0);
                 let none = || "-".to_string();
                 r.stat("Games played", g.played.to_string());
                 r.stat("Games won", format!("{}  ({}%)", g.won, rate));
+                // Hints weren't kept at first, so this is out of the wins since they are.
+                let known = if level.is_some() { g.won } else { tracked_won };
+                r.stat("Won without hints", if known > 0 { format!("{} of {}", g.won_no_hints, known) } else { none() });
                 r.stat("Current streak", g.streak.to_string());
                 r.stat("Best streak", g.best_streak.to_string());
                 r.stat("Fastest win", g.best_time.map(|t| format_time(t as u64)).unwrap_or_else(none));
@@ -322,7 +334,18 @@ impl App {
                     r.stat("Best score", g.best_score.map(|t| t.to_string()).unwrap_or_else(none));
                 }
                 if v == Variant::Klondike {
-                    r.stat("Vegas total", format_money(self.stats.vegas_bank));
+                    // Every level has the same rows, so the buttons stay put when switching.
+                    let vegas = level.map_or(true, |l| l.starts_with("vegas"));
+                    r.stat("Vegas total", if vegas { format_money(self.stats.vegas_bank) } else { none() });
+                }
+                let earlier = self.stats.get(v).played.saturating_sub(tracked_played);
+                if earlier > 0 {
+                    let games = if earlier == 1 { "1 earlier game".to_string() } else { format!("{} earlier games", earlier) };
+                    r.note(&if levels.len() > 1 {
+                        format!("{} from before levels and hints were tracked: counted under All only.", games)
+                    } else {
+                        format!("{} from before hints were tracked.", games)
+                    });
                 }
                 r.gap(6.0);
                 let st = &self.stats;
@@ -332,8 +355,8 @@ impl App {
                 r.stat("Sound", if self.sound_working { "Working" } else { "Not working" }.to_string());
                 r.note(&self.sound_status);
                 r.gap(4.0);
-                let reset = if self.confirm_reset { wording("Click again to reset", "Tap to confirm") } else { wording("Reset these statistics", "Reset") };
-                r.buttons(&[("Play test sound", Action::TestSound, false), (reset, Action::ResetStats, false)]);
+                let reset = if self.confirm_reset { wording("Click again to reset", "Tap to confirm").to_string() } else { format!("Reset all {}", v.name()) };
+                r.buttons(&[("Play test sound", Action::TestSound, false), (&reset, Action::ResetStats, false)]);
                 r.buttons(&[("Close", Action::Close, false)]);
                 r.finish(panel)
             }
@@ -524,13 +547,15 @@ impl App {
                 self.effects.push((get_time(), crate::effects::Effect::TestSound));
                 self.say(if self.sound_working { "Playing a test sound at full volume." } else { "Sound isn't working, so the test can't play." });
             }
+            Action::StatsLevel(level) => {
+                self.stats_level = level;
+                self.confirm_reset = false;
+                return;
+            }
             Action::ResetStats => {
                 if self.confirm_reset {
                     let v = self.game.variant();
-                    *self.stats.game(v) = Default::default();
-                    if v == Variant::Klondike {
-                        self.stats.vegas_bank = 0;
-                    }
+                    self.stats.reset(v);
                     self.confirm_reset = false;
                     self.say(format!("{} statistics reset.", v.name()));
                 } else {

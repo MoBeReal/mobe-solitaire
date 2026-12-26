@@ -356,6 +356,7 @@ pub struct App {
     last_mouse: Vec2,
     counted: bool,  // this game has been counted as played
     recorded: bool, // this game's result is in the statistics
+    hinted: bool,   // a hint was shown in this deal (undoing or restarting doesn't clear it)
     hint: Option<(GMove, f64)>,
     /// The solver's winning line, kept so that hint after hint follows one plan.
     plan: Option<solver::Plan>,
@@ -378,6 +379,7 @@ pub struct App {
     stuck: bool,
     panel: Panel,
     confirm_reset: bool,
+    stats_level: Option<&'static str>, // the level the Stats panel shows; None for all
     slider: Option<panels::Action>,
     focus: Option<(usize, usize)>,    // keyboard: the pile and card in focus
     selected: Option<(usize, usize)>, // keyboard: cards picked up
@@ -415,6 +417,7 @@ impl App {
             last_mouse: Vec2::default(),
             counted: false,
             recorded: false,
+            hinted: false,
             hint: None,
             plan: None,
             planner: None,
@@ -428,6 +431,7 @@ impl App {
             stuck: false,
             panel: Panel::None,
             confirm_reset: false,
+            stats_level: None,
             slider: None,
             focus: None,
             selected: None,
@@ -558,6 +562,7 @@ impl App {
         self.paused_total = 0.0;
         self.counted = false;
         self.recorded = false;
+        self.hinted = false;
         self.hint = None;
         self.stuck = false;
         self.focus = None;
@@ -590,10 +595,11 @@ impl App {
             return;
         }
         let text = format!(
-            "seed={}\nelapsed={}\ncounted={}\ndaily={}\n{}---initial---\n{}",
+            "seed={}\nelapsed={}\ncounted={}\nhinted={}\ndaily={}\n{}---initial---\n{}",
             self.seed,
             self.elapsed(),
             self.counted as u8,
+            self.hinted as u8,
             self.daily.unwrap_or(0),
             self.game.save_text(),
             self.initial.save_text()
@@ -615,9 +621,17 @@ impl App {
         self.seed = head.num("seed").unwrap_or(0);
         self.daily = head.num::<u32>("daily").filter(|d| *d > 0);
         self.counted = head.num::<u8>("counted") == Some(1);
+        let hinted = head.num::<u8>("hinted");
+        // Saved by an earlier version: whether it had hints isn't known, so don't claim it had none.
+        self.hinted = hinted.map_or(self.counted, |h| h == 1);
+        if hinted.is_none() && self.counted {
+            self.stats.adopt_played(self.game.variant(), self.game.level());
+            self.save_settings();
+        }
         let elapsed: f64 = head.num("elapsed").unwrap_or(0.0);
         self.started_at = (self.game.moves() > 0).then(|| get_time() - elapsed);
         self.stuck = self.game.is_stuck();
+        self.save_current();
         let b = Board::new(b.font, &self.game, self.style());
         let placed = b.placements(&self.game);
         let deck = b.spot(0);
@@ -631,7 +645,7 @@ impl App {
     fn record_abandoned(&mut self) {
         if self.counted && !self.recorded {
             let v = self.game.variant();
-            self.stats.game(v).streak = 0;
+            self.stats.record_loss(v, self.game.level());
             if v == Variant::Klondike && self.game.score_is_money() {
                 self.stats.vegas_bank += self.game.score().unwrap_or(0);
             }
@@ -646,26 +660,16 @@ impl App {
         self.recorded = true;
         let secs = self.elapsed() as u32;
         let score = self.display_score();
-        let v = self.game.variant();
+        let (v, level) = (self.game.variant(), self.game.level());
         let moves = self.game.moves();
         let money = self.game.score_is_money();
         if !self.counted {
             self.counted = true;
-            self.stats.game(v).played += 1;
+            self.stats.record_played(v, level);
         }
-        let g = self.stats.game(v);
-        g.won += 1;
-        g.streak += 1;
-        g.best_streak = g.best_streak.max(g.streak);
-        g.best_time = Some(g.best_time.map_or(secs, |b| b.min(secs)));
-        g.best_moves = Some(g.best_moves.map_or(moves, |b| b.min(moves)));
-        if let Some(s) = score {
-            if money {
-                self.stats.vegas_bank += s;
-            } else {
-                let g = self.stats.game(v);
-                g.best_score = Some(g.best_score.map_or(s, |b| b.max(s)));
-            }
+        self.stats.record_win(v, level, settings::Win { secs, moves, score: score.filter(|_| !money), hinted: self.hinted });
+        if money {
+            self.stats.vegas_bank += score.unwrap_or(0);
         }
         if let Some(date) = self.daily {
             let st = &mut self.stats;
@@ -690,7 +694,7 @@ impl App {
             }
             if !self.counted {
                 self.counted = true;
-                self.stats.game(self.game.variant()).played += 1;
+                self.stats.record_played(self.game.variant(), self.game.level());
                 self.save_settings();
             }
         }
@@ -947,6 +951,10 @@ impl App {
         match planned.or_else(|| self.game.hint()) {
             Some(m) => {
                 self.hint = Some((m, get_time()));
+                if !self.hinted {
+                    self.hinted = true;
+                    self.save_current();
+                }
                 self.sfx(Sfx::Hint, 0.9);
                 if self.message == "Thinking..." {
                     self.message.clear();
@@ -1202,6 +1210,7 @@ impl App {
             Button::Stats => {
                 self.panel = toggle(Panel::Stats, self.panel);
                 self.confirm_reset = false;
+                self.stats_level = None;
             }
             Button::Settings => self.panel = toggle(Panel::Settings, self.panel),
             Button::Sound => {
