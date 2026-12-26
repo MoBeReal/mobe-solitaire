@@ -202,7 +202,10 @@ pub fn find_winnable(variant: Variant, opts: &Options, first_seed: u64, tries: u
 pub fn daily_seed(date: u32) -> u64 {
     let base = (date as u64).wrapping_mul(2_654_435_761) % 1_000_000_000;
     let opts = Options::default();
-    find_winnable(Variant::Klondike, &opts, base, 40, DEFAULT_BUDGET).unwrap_or(base)
+    // Up to version 0.8.1, an odd number dealt the same cards as the even one before it.
+    // Looking only at even numbers keeps every day's cards the same in all versions.
+    let mut numbers = (0..40).map(|k| (base + k * 7919) % 1_000_000_000 & !1);
+    numbers.find(|&seed| solve(&AnyGame::new(Variant::Klondike, seed, &opts), DEFAULT_BUDGET) == Verdict::Winnable).unwrap_or(base & !1)
 }
 
 #[cfg(test)]
@@ -304,6 +307,10 @@ mod tests {
 
     #[test]
     fn daily_is_stable() {
-        assert_eq!(daily_seed(20261211), daily_seed(20261211));
+        // The cards of these days in version 0.8.1. Its numbers for them were 39566570,
+        // 856102986 and 485891791; an odd one is now the even number before it.
+        assert_eq!(daily_seed(20261211), 39_566_570);
+        assert_eq!(daily_seed(20261226), 856_102_986);
+        assert_eq!(daily_seed(20271231), 485_891_790);
     }
 }
