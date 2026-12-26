@@ -21,6 +21,7 @@ mod phone;
 mod review;
 mod settings;
 mod sound;
+mod update;
 
 use board::{Area, Board, Key, Placed, Shape, BUTTON_LABEL_SIZE, HEADER_LABELS};
 use phone::wording;
@@ -42,6 +43,8 @@ const AUTO_STAGGER: f64 = 0.035;
 const MESSAGE_TIME: f64 = 3.5;
 /// On a touch screen, holding a card this long sends it to its foundation.
 const HOLD_TIME: f64 = 0.45;
+/// How long the note about a new version stays, in seconds.
+const UPDATE_NOTE_TIME: f64 = 20.0;
 /// How long the Undo button's warning lasts, in seconds.
 const UNDO_ALERT_TIME: f64 = 6.0;
 /// Seconds between moves when the game finishes itself (shorter with faster animations).
@@ -246,6 +249,7 @@ pub enum Panel {
     Rules,
     Number,
     Calendar,
+    Updates,
     Leave, // asks before dropping a game in progress
 }
 
@@ -273,6 +277,7 @@ enum Note<'a> {
     Text(&'a str),
     Finish,
     LookBack,
+    Update,
 }
 
 impl Note<'_> {
@@ -281,6 +286,7 @@ impl Note<'_> {
             Note::Text(t) => t,
             Note::Finish => wording("Finish the game (F)", "Finish the game"),
             Note::LookBack => App::look_back_label(),
+            Note::Update => "A new version is available",
         }
     }
 }
@@ -404,6 +410,7 @@ pub struct App {
     sound_working: bool,
     sound_status: String,
     pending: Option<Pending>,
+    updates: update::Updates,
 }
 
 impl App {
@@ -463,9 +470,13 @@ impl App {
             sound_working: true,
             sound_status: String::new(),
             pending: None,
+            updates: update::Updates::new(),
         };
         if seed.is_some() || !app.resume(b) {
             app.new_game(b, app.settings.variant, seed, None);
+        }
+        if update::just_updated() {
+            app.say(format!("Updated to version {}.", update::VERSION));
         }
         app
     }
@@ -696,6 +707,17 @@ impl App {
         self.start_anims(&before, &b, Order::Deal, DEAL_STAGGER * 0.5, Fx::Deal);
         self.say("Welcome back: your last game is just as you left it.");
         true
+    }
+
+    /// An update is in place: save everything, start the new version and close this one.
+    fn start_updated(&mut self) {
+        self.save_current();
+        self.save_settings();
+        if update::start_new_version() {
+            macroquad::miniquad::window::order_quit();
+        } else {
+            self.updates.state = update::State::Installed;
+        }
     }
 
     /// Whether a new game now would throw away one that has been started.
@@ -1522,6 +1544,9 @@ impl App {
             self.check_look_back(b);
         }
         self.step_review(b);
+        if self.updates.step(now, self.settings.check_updates) {
+            self.start_updated();
+        }
 
         // A winnable deal found in the background?
         if let Some(p) = &self.pending {
@@ -1718,6 +1743,11 @@ impl App {
                 Some((Note::LookBack, _, _)) => {
                     self.sfx(Sfx::Click, 0.8);
                     self.start_look_back();
+                    return;
+                }
+                Some((Note::Update, _, _)) => {
+                    self.sfx(Sfx::Click, 0.8);
+                    self.open_updates();
                     return;
                 }
                 _ => {}
@@ -2299,6 +2329,8 @@ impl App {
             Note::Text("No useful moves left. Try Undo, or start a new game.")
         } else if !self.sound_working && now < 12.0 {
             Note::Text(wording("Sound isn't working on this computer. Open Stats for details.", "Sound isn't working. Open Stats for details."))
+        } else if self.updates.noticed_at.is_some_and(|at| now - at < UPDATE_NOTE_TIME) {
+            Note::Update
         } else {
             return None;
         };
@@ -2318,8 +2350,8 @@ impl App {
         let Some((note, a, size)) = self.note(b, now) else { return };
         let theme = b.style.theme;
         let colour = match note {
-            Note::Finish | Note::LookBack if a.contains(pointer()) => theme.button_hover,
-            Note::Finish => theme.button_on,
+            Note::Finish | Note::LookBack | Note::Update if a.contains(pointer()) => theme.button_hover,
+            Note::Finish | Note::Update => theme.button_on,
             Note::LookBack => theme.button,
             Note::Text(_) => theme.panel,
         };

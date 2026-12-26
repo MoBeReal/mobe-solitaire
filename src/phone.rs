@@ -59,10 +59,32 @@ pub fn leave() {
     android::leave();
 }
 
+/// Fetch a file into the game's folder, in the background. `done` hears whether it worked.
+#[cfg(target_os = "android")]
+pub fn fetch(url: &str, to: &str, done: std::sync::mpsc::Sender<bool>) {
+    *android::FETCHING.lock().unwrap() = Some(done);
+    android::call_with_text("fetch", &[url, to]);
+}
+
+/// Hand the downloaded update to Android's installer, which asks the player.
+#[cfg(target_os = "android")]
+pub fn install_update() {
+    android::call_with_text("installUpdate", &[]);
+}
+
+/// Open a page in the browser.
+#[cfg(target_os = "android")]
+pub fn open_page(url: &str) {
+    android::call_with_text("openPage", &[url]);
+}
+
 #[cfg(target_os = "android")]
 mod android {
     use macroquad::miniquad::native::android::{attach_jni_env, ndk_sys, ndk_utils, ACTIVITY};
+    use std::ffi::CString;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::Sender;
+    use std::sync::Mutex;
 
     // Android's own libraries that miniquad (windows) and macroquad's sound use.
     #[link(name = "android")]
@@ -71,6 +93,9 @@ mod android {
     extern "C" {}
 
     pub static ON_SCREEN: AtomicBool = AtomicBool::new(true);
+
+    /// Who to tell when the file being fetched is here. There's one at a time.
+    pub static FETCHING: Mutex<Option<Sender<bool>>> = Mutex::new(None);
 
     /// Where the app starts (called by miniquad when the activity is created).
     #[no_mangle]
@@ -82,6 +107,38 @@ mod android {
     #[no_mangle]
     pub extern "C" fn Java_com_mobereal_solitaire_MainActivity_setOnScreen(_env: *mut ndk_sys::JNIEnv, _class: ndk_sys::jobject, on: ndk_sys::jboolean) {
         ON_SCREEN.store(on != 0, Ordering::SeqCst);
+    }
+
+    /// `MainActivity.fetched`: the file is here, or couldn't be fetched.
+    #[no_mangle]
+    pub extern "C" fn Java_com_mobereal_solitaire_MainActivity_fetched(_env: *mut ndk_sys::JNIEnv, _class: ndk_sys::jobject, ok: ndk_sys::jboolean) {
+        if let Some(done) = FETCHING.lock().ok().and_then(|mut f| f.take()) {
+            let _ = done.send(ok != 0);
+        }
+    }
+
+    /// Call a method of MainActivity that takes up to two texts and returns nothing.
+    pub fn call_with_text(method: &str, texts: &[&str]) {
+        // SAFETY: called from the game's own thread, which is already attached to Java, for
+        // methods of MainActivity that catch their own exceptions.
+        unsafe {
+            let env = attach_jni_env();
+            let java: Vec<ndk_sys::jobject> = texts
+                .iter()
+                .map(|t| {
+                    let text = CString::new(*t).unwrap_or_default();
+                    (**env).NewStringUTF.unwrap()(env, text.as_ptr())
+                })
+                .collect();
+            match java[..] {
+                [] => ndk_utils::call_void_method!(env, ACTIVITY, method, "()V"),
+                [a] => ndk_utils::call_void_method!(env, ACTIVITY, method, "(Ljava/lang/String;)V", a),
+                [a, b, ..] => ndk_utils::call_void_method!(env, ACTIVITY, method, "(Ljava/lang/String;Ljava/lang/String;)V", a, b),
+            }
+            for text in java {
+                (**env).DeleteLocalRef.unwrap()(env, text);
+            }
+        }
     }
 
     pub fn leave() {

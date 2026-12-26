@@ -8,6 +8,7 @@ use crate::draw::*;
 use crate::settings::{self, Animations, CardStyle};
 use crate::phone::{is_phone, wording};
 use crate::sound::Sfx;
+use crate::update::{self, State};
 use crate::{format_money, format_time, App, Panel};
 use macroquad::prelude::*;
 use solitaire::games::{Options, Variant};
@@ -29,6 +30,11 @@ pub enum Action {
     PlayDay(u32),
     Rules,
     ByNumber,
+    Updates,
+    CheckUpdates(bool),
+    CheckNow,
+    Update,
+    ReleasePage,
     NumberGame(Variant),
     NumberDraw(usize),
     NumberScoring(Scoring),
@@ -352,10 +358,13 @@ impl App {
                 r.buttons(&[(&daily, Action::Daily, self.daily == Some(today))]);
                 r.buttons(&[("Past daily challenges", Action::Calendar, false)]);
                 r.buttons(&[("Play a deal by number", Action::ByNumber, false)]);
-                r.buttons(&[("How to play", Action::Rules, false), ("Close", Action::Close, false)]);
+                let newer = self.updates.newer.is_some();
+                r.buttons(&[("How to play", Action::Rules, false), (if newer { "Update available" } else { "Updates" }, Action::Updates, newer)]);
+                r.buttons(&[("Close", Action::Close, false)]);
                 if self.pending.is_none() {
                     r.note(&format!("This deal: {}", self.deal_name()));
                 }
+                r.note(&format!("MoBe Solitaire {}", update::VERSION));
                 r.finish(panel)
             }
             Panel::Number => {
@@ -388,6 +397,51 @@ impl App {
                 r.buttons(&[("Clear", Action::ClearDigits, false), ("0", Action::Digit('0'), false), ("Erase", Action::EraseDigit, false)]);
                 r.gap(4.0);
                 r.buttons(&[("Play", Action::PlayNumber, e.number().is_some()), ("Close", Action::Close, false)]);
+                r.finish(panel)
+            }
+            Panel::Updates => {
+                let panel = self.panel_area(b, 440.0, 340.0);
+                let mut r = Rows::new(b, &panel);
+                r.title("Updates");
+                let up = &self.updates;
+                r.stat("This version", update::VERSION.to_string());
+                let latest = match (&up.newer, &up.state) {
+                    (Some(release), _) => release.version.clone(),
+                    (None, State::UpToDate) => update::VERSION.to_string(),
+                    _ => "-".to_string(),
+                };
+                r.stat("Latest version", latest);
+                r.gap(4.0);
+                let has_file = up.newer.as_ref().is_some_and(|release| release.file.is_some());
+                r.note(match &up.state {
+                    State::Idle => "Look for a new version of the game.",
+                    State::Checking => "Looking for a new version...",
+                    State::UpToDate => "You have the latest version.",
+                    State::Found | State::Downloading if has_file => wording(
+                        "The game restarts by itself when the update is ready, and keeps your game and statistics.",
+                        "Android asks before it installs the update. Your game and statistics are kept.",
+                    ),
+                    State::Found | State::Downloading => "A new version is out. Get it from the release page.",
+                    State::Ready => "Install it when Android asks. The first time, Android also asks to allow installs from this game.",
+                    State::Installed => "The update is in place. Close the game and open it again.",
+                    State::Failed(why) => why,
+                });
+                r.gap(4.0);
+                let percent = format!("Downloading... {}%", (up.progress() * 100.0) as u32);
+                match &up.state {
+                    State::Checking => r.buttons(&[("Checking...", Action::Nothing, false)]),
+                    State::Downloading => r.buttons(&[(&percent, Action::Nothing, false)]),
+                    State::Installed => {}
+                    State::Ready => r.buttons(&[("Install", Action::Update, true)]),
+                    _ if has_file => r.buttons(&[("Update now", Action::Update, true)]),
+                    _ => r.buttons(&[("Check now", Action::CheckNow, false)]),
+                }
+                r.buttons(&[(if up.newer.is_some() { "What's new" } else { "Release page" }, Action::ReleasePage, false)]);
+                r.gap(4.0);
+                r.on_off("Check at start", s.check_updates, Action::CheckUpdates);
+                r.note("Checking asks GitHub for the latest version. Nothing about you or your games is sent.");
+                r.gap(4.0);
+                r.buttons(&[("Back", Action::Games, false), ("Close", Action::Close, false)]);
                 r.finish(panel)
             }
             Panel::Settings => {
@@ -742,6 +796,15 @@ impl App {
         }
     }
 
+    /// The Updates panel, which looks for a new version if that hasn't been done yet.
+    pub fn open_updates(&mut self) {
+        self.panel = Panel::Updates;
+        self.updates.noticed_at = None;
+        if self.updates.state == State::Idle || self.updates.state == State::Checking {
+            self.updates.check(get_time(), false);
+        }
+    }
+
     fn act(&mut self, b: &Board, action: Action) {
         let s = &mut self.settings;
         // Changes that affect how a game is dealt start a fresh deal if the current one
@@ -789,6 +852,29 @@ impl App {
                 self.entry = NumberEntry::new(self.game.variant(), s.options);
                 while get_char_pressed().is_some() {} // forget keys typed before
                 self.panel = Panel::Number;
+                return;
+            }
+            Action::Updates => {
+                self.open_updates();
+                return;
+            }
+            Action::CheckUpdates(on) => s.check_updates = on,
+            Action::CheckNow => {
+                self.updates.check(get_time(), false);
+                return;
+            }
+            Action::Update => {
+                if self.updates.state != State::Ready {
+                    self.updates.download();
+                } else if self.updates.install() {
+                    self.start_updated();
+                }
+                return;
+            }
+            Action::ReleasePage => {
+                if !update::open_release_page() {
+                    self.say("Couldn't open the browser.");
+                }
                 return;
             }
             Action::NumberGame(v) => self.entry.variant = v,

@@ -17,6 +17,8 @@ crate-type = ["cdylib"]
 [dependencies]
 mobe-solitaire = { path = ".." }
 macroquad = { version = "0.4", features = ["audio"] }
+sha2 = "0.10"
+tinyjson = "2.5"
 
 [profile.release]
 opt-level = 3

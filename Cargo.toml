@@ -14,6 +14,9 @@ name = "solitaire"
 [dependencies]
 # The "audio" feature turns on sound; without it, macroquad stays silent.
 macroquad = { version = "0.4", features = ["audio"] }
+# For updates (src/update.rs): checking a download, and reading what GitHub says.
+sha2 = "0.10"
+tinyjson = "2.5"
 
 # Used by build.rs to give the .exe its icon on Windows.
 [target.'cfg(windows)'.build-dependencies]
