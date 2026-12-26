@@ -5,7 +5,7 @@
 //! Mouse: drag cards; click a card to send it to the best place; right-click to send it
 //! to its foundation; click the stock to draw.
 //! Keys: arrows to choose a card, Enter or Space to pick it up and put it down,
-//! D draw, U or Ctrl+Z undo, Y or Ctrl+Y redo, H hint, A auto, F finish, N new game, R restart,
+//! D draw, U or Ctrl+Z undo, Y or Ctrl+Y redo, H hint, W where the win slipped away, A auto, F finish, N new game, R restart,
 //! P pause, M music, S sound effects, Esc close a panel or let go of a card.
 
 // In release builds on Windows, don't open a console window next to the game.
@@ -18,6 +18,7 @@ mod effects;
 mod icon;
 mod panels;
 mod phone;
+mod review;
 mod settings;
 mod sound;
 
@@ -266,11 +267,12 @@ enum Hit {
 }
 
 /// A deal being prepared in the background (searching for a winnable one).
-/// The strip at the bottom of the window: a message, or the Finish button.
+/// The strip at the bottom of the window: a message, or a button.
 #[derive(Clone, Copy)]
 enum Note<'a> {
     Text(&'a str),
     Finish,
+    LookBack,
 }
 
 impl Note<'_> {
@@ -278,6 +280,7 @@ impl Note<'_> {
         match self {
             Note::Text(t) => t,
             Note::Finish => wording("Finish the game (F)", "Finish the game"),
+            Note::LookBack => App::look_back_label(),
         }
     }
 }
@@ -382,6 +385,12 @@ pub struct App {
     /// The player asked for a hint that is waiting on the background search.
     hint_waiting: bool,
     stuck: bool,
+    /// Looking for the move that lost the win.
+    look_back: Option<review::Search>,
+    /// Showing that move, or the solution.
+    review: Option<review::Review>,
+    /// Looking back found no win even from the first move of this deal.
+    never_winnable: bool,
     panel: Panel,
     /// What's been filled in on the "Play a deal by number" panel.
     entry: panels::NumberEntry,
@@ -440,6 +449,9 @@ impl App {
             last_outlook: std::cell::Cell::new(None),
             hint_waiting: false,
             stuck: false,
+            look_back: None,
+            review: None,
+            never_winnable: false,
             panel: Panel::None,
             confirm_reset: false,
             stats_level: None,
@@ -486,7 +498,7 @@ impl App {
     fn elapsed(&self) -> u64 {
         match self.started_at {
             Some(start) => {
-                let end = self.won_at.or(self.paused_at).unwrap_or_else(get_time);
+                let end = self.won_at.or(self.paused_at).or(self.review.as_ref().map(|r| r.since)).unwrap_or_else(get_time);
                 (end - start - self.paused_total).max(0.0) as u64
             }
             None => 0,
@@ -572,6 +584,8 @@ impl App {
     fn deal(&mut self, b: &Board, variant: Variant, seed: u64, daily: Option<u32>, options: Options) {
         self.plan = None;
         self.planner = None;
+        self.look_back = None;
+        self.never_winnable = false;
         self.hint_waiting = false;
         self.outlooks.clear();
         self.last_outlook.set(None);
@@ -622,6 +636,9 @@ impl App {
 
     /// Save the game in progress, so it can be picked up next time.
     fn save_current(&self) {
+        if self.review.is_some() {
+            return; // the player's own game was saved when they last moved
+        }
         if self.game.is_won() {
             settings::clear_game();
             return;
@@ -1085,7 +1102,7 @@ impl App {
 
     /// Whether the header shows if the game can be won (games with a solver, until won).
     fn shows_outlook(&self) -> bool {
-        self.settings.show_winnable && self.game.variant().has_solver() && !self.game.is_won()
+        self.settings.show_winnable && self.game.variant().has_solver() && !self.game.is_won() && self.review.is_none()
     }
 
     /// Keep a check running for the current position until its answer is known.
@@ -1218,7 +1235,7 @@ impl App {
     /// Back on screen after `seconds` in the background, which don't count as playing time.
     fn back_from_background(&mut self, seconds: f64) {
         self.last_input = get_time();
-        if self.paused_at.is_none() && self.started_at.is_some() && self.won_at.is_none() {
+        if self.paused_at.is_none() && self.started_at.is_some() && self.won_at.is_none() && self.review.is_none() {
             self.paused_total += seconds;
         }
     }
@@ -1236,6 +1253,12 @@ impl App {
         self.sfx(Sfx::Click, 0.8);
         if self.paused_at.is_some() && button != Button::Pause {
             self.toggle_pause();
+        }
+        if self.review.is_some() && !matches!(button, Button::Music | Button::Sound) {
+            self.end_review(b);
+            if matches!(button, Button::Undo | Button::Redo | Button::Hint | Button::Auto) {
+                return; // those were for the cards on show, not the player's own game
+            }
         }
         let toggle = |p: Panel, current: Panel| if current == p { Panel::None } else { p };
         match button {
@@ -1290,6 +1313,9 @@ impl App {
     /// The same buttons in a grid: two rows of five along the bottom of an upright phone,
     /// or five rows of two on the right of one on its side.
     fn phone_buttons(&self, b: &Board) -> Vec<(Button, Area, String)> {
+        if self.review.is_some() {
+            return Vec::new(); // the review's own buttons are there
+        }
         // Upright, the row nearest the thumb has the buttons used most.
         const UPRIGHT: [Button; 10] =
             [Button::Pause, Button::Stats, Button::Settings, Button::Music, Button::Sound, Button::Game, Button::Undo, Button::Redo, Button::Hint, Button::Auto];
@@ -1487,11 +1513,15 @@ impl App {
         let m = vec2(mx, my);
         self.anims.retain(|a| !a.done(now));
 
-        self.check_planner();
-        self.keep_checking();
-        self.check_for_losing_move();
-        self.undo_alert_sparks(b);
-        self.step_finish(b);
+        if self.review.is_none() {
+            self.check_planner();
+            self.keep_checking();
+            self.check_for_losing_move();
+            self.undo_alert_sparks(b);
+            self.step_finish(b);
+            self.check_look_back(b);
+        }
+        self.step_review(b);
 
         // A winnable deal found in the background?
         if let Some(p) = &self.pending {
@@ -1512,13 +1542,13 @@ impl App {
         if any_key || mouse_moved || is_mouse_button_pressed(MouseButton::Left) {
             self.last_input = now;
         }
-        if self.paused_at.is_none() && self.started_at.is_some() && self.won_at.is_none() && now - self.last_input > IDLE_PAUSE {
+        if self.paused_at.is_none() && self.started_at.is_some() && self.won_at.is_none() && self.review.is_none() && now - self.last_input > IDLE_PAUSE {
             self.toggle_pause();
             self.say(wording("Paused because you stepped away. Click or press P to continue.", "Paused because you stepped away."));
         }
 
         // Winning: record it, and start the celebration once the cards have settled.
-        if self.game.is_won() {
+        if self.game.is_won() && self.review.is_none() {
             if self.won_at.is_none() {
                 self.won_at = Some(now);
                 self.record_win();
@@ -1569,6 +1599,16 @@ impl App {
 
     fn keyboard_input(&mut self, b: &Board) {
         if self.drag.is_some() || self.pending.is_some() {
+            return;
+        }
+        if self.review.is_some() && self.panel == Panel::None {
+            if is_key_pressed(KeyCode::M) {
+                self.press(b, Button::Music);
+            } else if is_key_pressed(KeyCode::S) {
+                self.press(b, Button::Sound);
+            } else {
+                self.review_keys(b);
+            }
             return;
         }
         // Android's Back button: close or let go of whatever is open, or else leave.
@@ -1649,6 +1689,8 @@ impl App {
             self.toggle_pause();
         } else if is_key_pressed(KeyCode::H) {
             self.show_hint();
+        } else if is_key_pressed(KeyCode::W) {
+            self.start_look_back();
         } else if is_key_pressed(KeyCode::M) {
             self.press(b, Button::Music);
         } else if is_key_pressed(KeyCode::S) {
@@ -1667,11 +1709,18 @@ impl App {
         }
         if is_mouse_button_pressed(MouseButton::Left) {
             self.keyboard = false;
-            if let Some((Note::Finish, area, _)) = self.note(b, get_time()) {
-                if area.contains(m) && self.panel == Panel::None {
+            let pressed = self.note(b, get_time()).filter(|(_, area, _)| area.contains(m) && self.panel == Panel::None && self.paused_at.is_none());
+            match pressed {
+                Some((Note::Finish, _, _)) => {
                     self.start_finish();
                     return;
                 }
+                Some((Note::LookBack, _, _)) => {
+                    self.sfx(Sfx::Click, 0.8);
+                    self.start_look_back();
+                    return;
+                }
+                _ => {}
             }
             // On a phone, an open panel covers the buttons.
             let covered = b.shape != Shape::Window && self.panel != Panel::None;
@@ -1685,6 +1734,13 @@ impl App {
             }
             if self.panel != Panel::None {
                 self.panel_press(b, m);
+                return;
+            }
+            if self.review.is_some() {
+                if let Some(choice) = self.review_button(b, m) {
+                    self.sfx(Sfx::Click, 0.8);
+                    self.review_choice(b, choice);
+                }
                 return;
             }
             if self.paused_at.is_some() {
@@ -1715,7 +1771,7 @@ impl App {
             }
         }
 
-        if is_mouse_button_pressed(MouseButton::Right) && self.panel == Panel::None && self.paused_at.is_none() && self.won_at.is_none() && self.drag.is_none() {
+        if is_mouse_button_pressed(MouseButton::Right) && self.panel == Panel::None && self.paused_at.is_none() && self.won_at.is_none() && self.drag.is_none() && self.review.is_none() {
             if let Some(Hit::Card(pile, start, _)) = self.hit(b, m) {
                 self.foundation_move(b, pile, start);
             }
@@ -1853,6 +1909,7 @@ impl App {
         self.draw_piles(b, &skip);
         self.draw_scoreboard(b);
         self.draw_highlights(b, m, now);
+        self.draw_review_moves(b, now);
 
         // Moving cards: ones still waiting to start first, then by stacking order.
         let mut moving: Vec<&Anim> = self.anims.iter().filter(|a| !a.done(now)).collect();
@@ -1877,6 +1934,7 @@ impl App {
         }
         self.particles.draw();
         self.draw_note(b, now);
+        self.draw_review(b, m);
 
         if matches!(self.cascade, CascadeState::Done) && self.game.is_won() && self.panel == Panel::None {
             self.draw_win_panel(b);
@@ -2023,6 +2081,7 @@ impl App {
                 _ => false,
             };
             let disabled = match button {
+                _ if self.review.is_some() => matches!(button, Button::Undo | Button::Redo | Button::Hint | Button::Auto),
                 Button::Undo => self.history.is_empty(),
                 Button::Redo => self.redo.is_empty(),
                 _ => false,
@@ -2218,7 +2277,9 @@ impl App {
 
     /// What the strip at the bottom of the window shows now, where, and at what size.
     fn note(&self, b: &Board, now: f64) -> Option<(Note<'_>, Area, f32)> {
-        let note = if !self.message.is_empty() && now - self.message_at < MESSAGE_TIME {
+        let note = if self.review.is_some() {
+            return None;
+        } else if !self.message.is_empty() && now - self.message_at < MESSAGE_TIME {
             Note::Text(self.message.as_str())
         } else if self.won_at.is_some() {
             return None;
@@ -2230,6 +2291,10 @@ impl App {
             Note::Finish
         } else if self.game.can_auto_finish() {
             Note::Text(wording("Everything is in order. Press Auto (or A) to finish.", "Everything is in order. Tap Auto to finish."))
+        } else if self.look_back.is_some() {
+            Note::Text("Looking back through your moves...")
+        } else if self.offers_look_back() && (self.stuck || b.shape != Shape::Sideways) {
+            Note::LookBack // on its side, a phone has no room for it below the cards
         } else if self.stuck {
             Note::Text("No useful moves left. Try Undo, or start a new game.")
         } else if !self.sound_working && now < 12.0 {
@@ -2253,8 +2318,9 @@ impl App {
         let Some((note, a, size)) = self.note(b, now) else { return };
         let theme = b.style.theme;
         let colour = match note {
-            Note::Finish if a.contains(pointer()) => theme.button_hover,
+            Note::Finish | Note::LookBack if a.contains(pointer()) => theme.button_hover,
             Note::Finish => theme.button_on,
+            Note::LookBack => theme.button,
             Note::Text(_) => theme.panel,
         };
         rounded_rect(a.x, a.y, a.w, a.h, a.h / 2.0, colour);

@@ -104,6 +104,22 @@ impl Pyramid {
         Ok(())
     }
 
+    /// Some pyramid card can never be removed: every partner left is under it or on top of
+    /// it, so the two can never be free together.
+    fn hopeless(&self) -> bool {
+        // Whether the card at `a` lies, directly or not, on the one at `b`.
+        let on = |a: usize, b: usize| {
+            let ((ra, ia), (rb, ib)) = (row_of(a), row_of(b));
+            ra > rb && (ib..=ib + ra - rb).contains(&ia)
+        };
+        (0..28).any(|s| {
+            let Some(card) = self.slots[s].last().filter(|c| c.rank < 13) else { return false };
+            let pairs = |c: &Card| c.rank + card.rank == 13;
+            let elsewhere = self.stock.iter().chain(&self.waste).any(pairs);
+            !elsewhere && !(0..28).any(|t| self.slots[t].last().is_some_and(pairs) && !on(s, t) && !on(t, s))
+        })
+    }
+
     fn pyramid_cleared(&self) -> bool {
         self.slots.iter().all(|s| s.is_empty())
     }
@@ -277,6 +293,9 @@ impl Patience for Pyramid {
     }
 
     fn solver_moves(&self) -> Vec<GMove> {
+        if self.hopeless() {
+            return Vec::new();
+        }
         let mut moves = self.legal_moves();
         moves.sort_by_key(|m| match *m {
             GMove::Cards { from, to, .. } => (0, std::cmp::Reverse(from.max(if to == REMOVED { 0 } else { to }))),
@@ -301,6 +320,27 @@ mod tests {
         assert_eq!(row_of(2), (1, 1));
         assert_eq!(row_of(21), (6, 0));
         assert_eq!(row_of(27), (6, 6));
+    }
+
+    #[test]
+    fn a_card_on_its_only_partner_is_hopeless() {
+        let mut g = Pyramid::new(1);
+        for s in g.slots.iter_mut() {
+            s.clear();
+        }
+        g.stock.clear();
+        g.slots[slot(0, 0)] = vec![Card::new(6, Suit::Hearts, true)];
+        g.slots[slot(2, 1)] = vec![Card::new(7, Suit::Spades, true)];
+        assert!(g.hopeless());
+        // Side by side, or with another partner in the waste, they can still go.
+        g.waste = vec![Card::new(7, Suit::Clubs, true)];
+        g.slots[slot(2, 0)] = vec![Card::new(6, Suit::Spades, true)];
+        assert!(!g.hopeless());
+        g.waste.clear();
+        g.slots[slot(0, 0)].clear();
+        g.slots[slot(2, 1)].clear();
+        g.slots[slot(2, 2)] = vec![Card::new(7, Suit::Spades, true)];
+        assert!(!g.hopeless());
     }
 
     #[test]
