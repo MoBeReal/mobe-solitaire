@@ -293,6 +293,17 @@ impl AnyGame {
         }
     }
 
+    /// The options that change how this deal plays, e.g. "draw 3" or "2 suits". Two people
+    /// comparing a deal by number need the same ones.
+    pub fn deal_options(&self) -> Option<String> {
+        match self {
+            AnyGame::Klondike(g) if g.scoring == Scoring::Vegas => Some(format!("draw {}, Vegas", g.draw_count)),
+            AnyGame::Klondike(g) => Some(format!("draw {}", g.draw_count)),
+            AnyGame::Spider(g) => Some(format!("{} suit{}", g.suits, if g.suits == 1 { "" } else { "s" })),
+            _ => None,
+        }
+    }
+
     /// No useful move is left and the game isn't won.
     pub fn is_stuck(&self) -> bool {
         !self.is_won() && self.hint().is_none()
@@ -784,6 +795,27 @@ mod tests {
         for v in Variant::ALL {
             let g = AnyGame::new(v, 5, &Options::default());
             assert_eq!(g.layout().spots.len(), g.piles().len(), "{:?}", v);
+        }
+    }
+
+    #[test]
+    fn deal_numbers_never_change() {
+        // People swap deal numbers between computers, phones and versions, so a number must
+        // always deal the same cards. If this fails, fix the dealing, not the test.
+        let deals = [
+            (Variant::Klondike, 1, "7S JC QH AC 7H 3C 10H 9D QS AH", "6H 4C JS 3D 8D 5H 2S"),
+            (Variant::FreeCell, 1, "KS KC JD 4H JH 2D 4S", "6D JC KD QS 4C QC"),
+            (Variant::Spider, 1, "4S.1 3S 9S JS.1 2S.1 JS.5 5S.1 3S.5 QS.6 8S.4", "2S.4 2S.5 4S 6S.3 7S.4"),
+            (Variant::Spider, 2, "4H.1 3S 9S JH.1 2H.1 JH.5 5H.1 3H.5 QS.6 8S.4", "2S.4 2H.5 4S 6H.3 7S.4"),
+            (Variant::Spider, 4, "4H.1 3S 9S JH.1 2H.1 JH.5 5H.1 3H.5 QD.6 8S.4", "2S.4 2H.5 4S 6C.3 7S.4"),
+            (Variant::Pyramid, 1, "7S JC QH AC 7H 3C 10H 9D QS AH", "2S"),
+            (Variant::TriPeaks, 1, "7S JC QH AC 7H 3C 10H 9D QS AH", "2S"),
+        ];
+        for (v, spider_suits, first, last) in deals {
+            let g = AnyGame::new(v, 123_456_789, &Options { spider_suits, ..Options::default() });
+            let piles: Vec<String> = g.piles().iter().filter(|p| !p.is_empty()).map(|p| encode_pile(p).replace('#', "")).collect();
+            assert!(piles[0].starts_with(first), "{:?}: {}", v, piles[0]);
+            assert_eq!(piles.last().unwrap(), last, "{:?}", v);
         }
     }
 
