@@ -546,8 +546,8 @@ mod tests {
         let never = AtomicBool::new(false);
         let draw3 = Options { draw_count: 3, scoring: crate::Scoring::Vegas, ..Options::default() };
         for (v, seed, opts) in [
-            (Variant::Klondike, 1, Options::default()),
-            (Variant::Klondike, 1, draw3),
+            (Variant::Klondike, 0, Options::default()),
+            (Variant::Klondike, 0, draw3),
             (Variant::FreeCell, 8, Options::default()),
             (Variant::TriPeaks, 6, Options::default()),
         ] {
