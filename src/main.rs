@@ -244,6 +244,7 @@ pub enum Panel {
     Stats,
     Rules,
     Number,
+    Calendar,
     Leave, // asks before dropping a game in progress
 }
 
@@ -343,6 +344,8 @@ pub struct App {
     redo: Vec<AnyGame>,
     seed: u64,
     daily: Option<u32>, // the date, when this is the daily challenge
+    daily_late: bool,    // a past day's challenge, started after its day
+    calendar_month: u32, // the month the calendar shows (its first day)
     drag: Option<Drag>,
     anims: Vec<Anim>,
     cascade: CascadeState,
@@ -358,6 +361,7 @@ pub struct App {
     last_mouse: Vec2,
     counted: bool,  // this game has been counted as played
     recorded: bool, // this game's result is in the statistics
+    hinted: bool,   // a hint was shown in this deal (undoing or restarting doesn't clear it)
     hint: Option<(GMove, f64)>,
     /// The solver's winning line, kept so that hint after hint follows one plan.
     plan: Option<solver::Plan>,
@@ -382,6 +386,7 @@ pub struct App {
     /// What's been filled in on the "Play a deal by number" panel.
     entry: panels::NumberEntry,
     confirm_reset: bool,
+    stats_level: Option<&'static str>, // the level the Stats panel shows; None for all
     leaving: panels::Action, // the new game waiting for an answer in the Leave panel
     slider: Option<panels::Action>,
     focus: Option<(usize, usize)>,    // keyboard: the pile and card in focus
@@ -406,6 +411,8 @@ impl App {
             redo: Vec::new(),
             seed: 0,
             daily: None,
+            daily_late: false,
+            calendar_month: settings::today() / 100 * 100 + 1,
             drag: None,
             anims: Vec::new(),
             cascade: CascadeState::NotStarted,
@@ -421,6 +428,7 @@ impl App {
             last_mouse: Vec2::default(),
             counted: false,
             recorded: false,
+            hinted: false,
             hint: None,
             plan: None,
             planner: None,
@@ -434,6 +442,7 @@ impl App {
             stuck: false,
             panel: Panel::None,
             confirm_reset: false,
+            stats_level: None,
             leaving: panels::Action::NewGame,
             slider: None,
             focus: None,
@@ -572,6 +581,7 @@ impl App {
         self.pending = None;
         self.seed = seed;
         self.daily = daily;
+        self.daily_late = daily.is_some_and(|d| d != settings::today());
         self.game = AnyGame::new(variant, seed, &options);
         self.initial = self.game.clone();
         self.history.clear();
@@ -584,6 +594,7 @@ impl App {
         self.paused_total = 0.0;
         self.counted = false;
         self.recorded = false;
+        self.hinted = false;
         self.hint = None;
         self.stuck = false;
         self.focus = None;
@@ -616,12 +627,14 @@ impl App {
             return;
         }
         let text = format!(
-            "seed={}\nelapsed={}\ncounted={}\nrecorded={}\ndaily={}\n{}---initial---\n{}{}",
+            "seed={}\nelapsed={}\ncounted={}\nrecorded={}\nhinted={}\ndaily={}\ndaily_late={}\n{}---initial---\n{}{}",
             self.seed,
             self.elapsed(),
             self.counted as u8,
             self.recorded as u8,
+            self.hinted as u8,
             self.daily.unwrap_or(0),
+            self.daily_late as u8,
             self.game.save_text(),
             self.initial.save_text(),
             save_history(&self.history, &self.redo)
@@ -645,11 +658,20 @@ impl App {
         self.game = game;
         self.seed = head.num("seed").unwrap_or(0);
         self.daily = head.num::<u32>("daily").filter(|d| *d > 0);
+        self.daily_late = head.num::<u8>("daily_late") == Some(1);
         self.counted = head.num::<u8>("counted") == Some(1);
         self.recorded = head.num::<u8>("recorded") == Some(1);
+        let hinted = head.num::<u8>("hinted");
+        // Saved by an earlier version: whether it had hints isn't known, so don't claim it had none.
+        self.hinted = hinted.map_or(self.counted, |h| h == 1);
+        if hinted.is_none() && self.counted && !self.recorded {
+            self.stats.adopt_played(self.game.variant(), self.game.level());
+            self.save_settings();
+        }
         let elapsed: f64 = head.num("elapsed").unwrap_or(0.0);
         self.started_at = (self.game.moves() > 0).then(|| get_time() - elapsed);
         self.stuck = self.game.is_stuck();
+        self.save_current();
         let b = Board::new(b.font, &self.game, self.style());
         let placed = b.placements(&self.game);
         let deck = b.spot(0);
@@ -668,7 +690,7 @@ impl App {
     fn record_abandoned(&mut self) {
         if self.counted && !self.recorded {
             let v = self.game.variant();
-            self.stats.game(v).streak = 0;
+            self.stats.record_loss(v, self.game.level());
             if v == Variant::Klondike && self.game.score_is_money() {
                 self.stats.vegas_bank += self.game.score().unwrap_or(0);
             }
@@ -683,36 +705,19 @@ impl App {
         self.recorded = true;
         let secs = self.elapsed() as u32;
         let score = self.display_score();
-        let v = self.game.variant();
+        let (v, level) = (self.game.variant(), self.game.level());
         let moves = self.game.moves();
         let money = self.game.score_is_money();
         if !self.counted {
             self.counted = true;
-            self.stats.game(v).played += 1;
+            self.stats.record_played(v, level);
         }
-        let g = self.stats.game(v);
-        g.won += 1;
-        g.streak += 1;
-        g.best_streak = g.best_streak.max(g.streak);
-        g.best_time = Some(g.best_time.map_or(secs, |b| b.min(secs)));
-        g.best_moves = Some(g.best_moves.map_or(moves, |b| b.min(moves)));
-        if let Some(s) = score {
-            if money {
-                self.stats.vegas_bank += s;
-            } else {
-                let g = self.stats.game(v);
-                g.best_score = Some(g.best_score.map_or(s, |b| b.max(s)));
-            }
+        self.stats.record_win(v, level, settings::Win { secs, moves, score: score.filter(|_| !money), hinted: self.hinted });
+        if money {
+            self.stats.vegas_bank += score.unwrap_or(0);
         }
         if let Some(date) = self.daily {
-            let st = &mut self.stats;
-            if st.daily_last != date {
-                let yesterday = settings::from_days(settings::to_days(date) - 1);
-                st.daily_streak = if st.daily_last == yesterday { st.daily_streak + 1 } else { 1 };
-                st.daily_best = st.daily_best.max(st.daily_streak);
-                st.daily_wins += 1;
-                st.daily_last = date;
-            }
+            self.stats.daily_won(date, !self.daily_late);
         }
         self.save_settings();
         settings::clear_game();
@@ -727,7 +732,7 @@ impl App {
             }
             if !self.counted {
                 self.counted = true;
-                self.stats.game(self.game.variant()).played += 1;
+                self.stats.record_played(self.game.variant(), self.game.level());
                 self.save_settings();
             }
         }
@@ -984,6 +989,10 @@ impl App {
         match planned.or_else(|| self.game.hint()) {
             Some(m) => {
                 self.hint = Some((m, get_time()));
+                if !self.hinted {
+                    self.hinted = true;
+                    self.save_current();
+                }
                 self.sfx(Sfx::Hint, 0.9);
                 if self.message == "Thinking..." {
                     self.message.clear();
@@ -1239,6 +1248,7 @@ impl App {
             Button::Stats => {
                 self.panel = toggle(Panel::Stats, self.panel);
                 self.confirm_reset = false;
+                self.stats_level = None;
             }
             Button::Settings => self.panel = toggle(Panel::Settings, self.panel),
             Button::Sound => {
@@ -1488,8 +1498,9 @@ impl App {
             if let Ok(seed) = p.rx.try_recv() {
                 let (variant, daily) = (p.variant, p.daily);
                 self.deal(b, variant, seed, daily, self.options_for(daily));
-                if daily.is_some() {
-                    self.say(format!("Today's challenge: {}. Good luck!", settings::short_date(daily.unwrap_or(0))));
+                if let Some(date) = daily {
+                    let which = if self.daily_late { "Past challenge" } else { "Today's challenge" };
+                    self.say(format!("{}: {}. Good luck!", which, settings::date_with_year(date)));
                 }
             }
         }
@@ -1594,6 +1605,13 @@ impl App {
         if self.panel == Panel::Number {
             self.number_keys(b);
             return;
+        }
+        if self.panel == Panel::Calendar {
+            if is_key_pressed(KeyCode::Left) {
+                self.turn_calendar(-1);
+            } else if is_key_pressed(KeyCode::Right) {
+                self.turn_calendar(1);
+            }
         }
         if self.panel != Panel::None {
             // A panel is open: only Esc and the mouse work, except to answer a question.
@@ -1998,7 +2016,7 @@ impl App {
         let buttons = self.buttons(b);
         for (button, area, label) in &buttons {
             let active = match button {
-                Button::Game => self.panel == Panel::Game,
+                Button::Game => matches!(self.panel, Panel::Game | Panel::Calendar),
                 Button::Stats => self.panel == Panel::Stats,
                 Button::Settings => self.panel == Panel::Settings,
                 Button::Pause => self.paused_at.is_some(),
@@ -2048,7 +2066,7 @@ impl App {
         let end = buttons.last().map(|(_, a, _)| a.x + a.w).unwrap_or(0.0);
         let room = screen_width() - end - 24.0 * b.ui;
         let name = match self.daily {
-            Some(d) => format!("Daily challenge, {}", settings::short_date(d)),
+            Some(d) => format!("Daily challenge, {}", settings::date_with_year(d)),
             None => format!("{} #{}", self.game.variant().name(), self.seed),
         };
         let mut choices = Vec::new();
@@ -2090,7 +2108,7 @@ impl App {
     fn draw_phone_info(&self, b: &Board) {
         let u = b.ui;
         let name = match self.daily {
-            Some(d) => format!("Daily, {}", settings::short_date(d)),
+            Some(d) => format!("Daily, {}", settings::date_with_year(d)),
             None => self.game.variant().name().to_string(),
         };
         let mut facts = vec![format!("Moves {}", self.game.moves())];
@@ -2272,7 +2290,9 @@ impl App {
             (Some(s), false) => format!("Score: {}", s),
             (None, _) => String::new(),
         };
-        if self.daily.is_some() {
+        if let (Some(date), true) = (self.daily, self.daily_late) {
+            line = format!("{}   (daily challenges won: {})", settings::date_with_year(date), self.stats.daily_wins);
+        } else if self.daily.is_some() {
             line = format!("Daily streak: {} day{}", self.stats.daily_streak, if self.stats.daily_streak == 1 { "" } else { "s" });
         }
         b.text_fit(&line, &area(142.0), 20.0 * u, TEXT_LIGHT);

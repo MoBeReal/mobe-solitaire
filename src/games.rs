@@ -56,6 +56,16 @@ impl Variant {
         self != Variant::Spider
     }
 
+    /// The levels statistics are kept for: a key for the file and a short label. A game
+    /// without choices that change its difficulty has just one.
+    pub fn levels(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Variant::Klondike => K_LEVELS,
+            Variant::Spider => crate::spider::LEVELS,
+            _ => &[("standard", "Standard")],
+        }
+    }
+
     /// How to play, in a few lines, for the Rules panel.
     pub fn rules(self) -> &'static [&'static str] {
         match self {
@@ -183,6 +193,10 @@ pub enum GMove {
 /// The rules every game provides.
 pub trait Patience {
     fn variant(&self) -> Variant;
+    /// The key of this game's level: one of its variant's `levels`.
+    fn level(&self) -> &'static str {
+        "standard"
+    }
     fn piles(&self) -> Vec<&[Card]>;
     fn layout(&self) -> TableLayout;
     /// May the player pick up the cards from `start` to the top of `pile`?
@@ -573,9 +587,21 @@ fn k_gmove(g: &Klondike, m: KMove) -> GMove {
     }
 }
 
+/// Vegas is a level of its own because it limits the passes through the stock.
+const K_LEVELS: &[(&str, &str)] = &[("draw1", "Draw 1"), ("draw3", "Draw 3"), ("vegas1", "Vegas 1"), ("vegas3", "Vegas 3")];
+
 impl Patience for Klondike {
     fn variant(&self) -> Variant {
         Variant::Klondike
+    }
+
+    fn level(&self) -> &'static str {
+        match (self.scoring, self.draw_count) {
+            (Scoring::Standard, 3) => "draw3",
+            (Scoring::Standard, _) => "draw1",
+            (Scoring::Vegas, 3) => "vegas3",
+            (Scoring::Vegas, _) => "vegas1",
+        }
     }
 
     fn piles(&self) -> Vec<&[Card]> {
@@ -810,6 +836,23 @@ mod tests {
             assert_eq!(back.save_text(), text, "{:?}", v);
         }
         assert!(AnyGame::load_text("variant=klondike\ndraw=1\n").is_none());
+    }
+
+    #[test]
+    fn every_level_is_listed() {
+        let mut seen = std::collections::HashSet::new();
+        for v in Variant::ALL {
+            for draw_count in [1, 3] {
+                for scoring in [Scoring::Standard, Scoring::Vegas] {
+                    for spider_suits in [1, 2, 4] {
+                        let g = AnyGame::new(v, 1, &Options { draw_count, scoring, spider_suits });
+                        assert!(v.levels().iter().any(|l| l.0 == g.level()), "{:?} {}", v, g.level());
+                        seen.insert((v, g.level()));
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), Variant::ALL.iter().map(|v| v.levels().len()).sum::<usize>());
     }
 
     #[test]

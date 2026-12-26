@@ -4,7 +4,7 @@
 
 use solitaire::games::{Options, Variant};
 use solitaire::Scoring;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Animations {
@@ -106,7 +106,7 @@ impl Default for Settings {
     }
 }
 
-/// Statistics for one game.
+/// Statistics for one game, or for one level of it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GameStats {
     pub played: u32,
@@ -116,16 +116,30 @@ pub struct GameStats {
     pub best_time: Option<u32>,
     pub best_moves: Option<u32>,
     pub best_score: Option<i32>,
+    /// Wins without asking for a hint. Kept since the levels are.
+    pub won_no_hints: u32,
+}
+
+/// A win, as the statistics see it.
+#[derive(Clone, Copy, Debug)]
+pub struct Win {
+    pub secs: u32,
+    pub moves: u32,
+    pub score: Option<i32>, // points, not Vegas dollars
+    pub hinted: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stats {
     pub games: HashMap<Variant, GameStats>,
+    /// The same, split by level. Games from before levels were kept are only in `games`.
+    pub levels: HashMap<(Variant, &'static str), GameStats>,
     pub vegas_bank: i32,
     pub daily_last: u32, // date of the last daily challenge won (yyyymmdd)
     pub daily_streak: u32,
     pub daily_best: u32,
     pub daily_wins: u32,
+    pub daily_days: BTreeSet<u32>, // every date whose challenge has been won, for the calendar
 }
 
 impl Stats {
@@ -135,6 +149,82 @@ impl Stats {
 
     pub fn get(&self, v: Variant) -> GameStats {
         self.games.get(&v).cloned().unwrap_or_default()
+    }
+
+    /// The daily challenge for `date` was won. Only one played on its own day counts
+    /// towards the streak; a past one is marked on the calendar and added to the total.
+    pub fn daily_won(&mut self, date: u32, on_its_day: bool) {
+        if self.daily_days.insert(date) {
+            self.daily_wins += 1;
+        }
+        if on_its_day && self.daily_last != date {
+            let yesterday = from_days(to_days(date) - 1);
+            self.daily_streak = if self.daily_last == yesterday { self.daily_streak + 1 } else { 1 };
+            self.daily_best = self.daily_best.max(self.daily_streak);
+            self.daily_last = date;
+        }
+    }
+
+    /// Earlier versions kept only the last date won and the streak: the days of that
+    /// streak are known, so mark them.
+    fn mark_streak_days(&mut self) {
+        if self.daily_last < FIRST_DAILY {
+            return;
+        }
+        let last = to_days(self.daily_last);
+        self.daily_days.extend((0..self.daily_streak.min(3660) as i64).map(|k| from_days(last - k)));
+    }
+
+    pub fn get_level(&self, v: Variant, level: &'static str) -> GameStats {
+        self.levels.get(&(v, level)).cloned().unwrap_or_default()
+    }
+
+    /// Games played and won since levels and hints have been kept.
+    pub fn tracked(&self, v: Variant) -> (u32, u32) {
+        self.levels.iter().filter(|(k, _)| k.0 == v).fold((0, 0), |(p, w), (_, g)| (p + g.played, w + g.won))
+    }
+
+    /// Update a game's totals and its level alike.
+    fn both(&mut self, v: Variant, level: &'static str, change: impl Fn(&mut GameStats)) {
+        change(self.game(v));
+        change(self.levels.entry((v, level)).or_default());
+    }
+
+    pub fn record_played(&mut self, v: Variant, level: &'static str) {
+        self.both(v, level, |g| g.played += 1);
+    }
+
+    pub fn record_loss(&mut self, v: Variant, level: &'static str) {
+        self.both(v, level, |g| g.streak = 0);
+    }
+
+    pub fn record_win(&mut self, v: Variant, level: &'static str, win: Win) {
+        self.both(v, level, |g| {
+            g.won += 1;
+            g.won_no_hints += !win.hinted as u32;
+            g.streak += 1;
+            g.best_streak = g.best_streak.max(g.streak);
+            g.best_time = Some(g.best_time.map_or(win.secs, |b| b.min(win.secs)));
+            g.best_moves = Some(g.best_moves.map_or(win.moves, |b| b.min(win.moves)));
+            if let Some(s) = win.score {
+                g.best_score = Some(g.best_score.map_or(s, |b| b.max(s)));
+            }
+        });
+    }
+
+    /// A game in progress, saved before levels were kept, is already in the totals:
+    /// add it to its level too.
+    pub fn adopt_played(&mut self, v: Variant, level: &'static str) {
+        self.levels.entry((v, level)).or_default().played += 1;
+    }
+
+    /// Clear a game's statistics, at every level.
+    pub fn reset(&mut self, v: Variant) {
+        self.games.remove(&v);
+        self.levels.retain(|k, _| k.0 != v);
+        if v == Variant::Klondike {
+            self.vegas_bank = 0;
+        }
     }
 }
 
@@ -174,11 +264,11 @@ pub fn to_text(s: &Settings, st: &Stats) -> String {
         ("daily_streak", st.daily_streak.to_string()),
         ("daily_best", st.daily_best.to_string()),
         ("daily_wins", st.daily_wins.to_string()),
+        ("daily_days", st.daily_days.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(",")),
     ] {
         out.push_str(&format!("{}={}\n", k, v));
     }
-    for v in Variant::ALL {
-        let g = st.get(v);
+    let mut write_stats = |prefix: &str, g: &GameStats| {
         let opt = |x: Option<String>| x.unwrap_or_default();
         for (k, val) in [
             ("played", g.played.to_string()),
@@ -188,8 +278,17 @@ pub fn to_text(s: &Settings, st: &Stats) -> String {
             ("best_time", opt(g.best_time.map(|x| x.to_string()))),
             ("best_moves", opt(g.best_moves.map(|x| x.to_string()))),
             ("best_score", opt(g.best_score.map(|x| x.to_string()))),
+            ("won_no_hints", g.won_no_hints.to_string()),
         ] {
-            out.push_str(&format!("{}.{}={}\n", v.key(), k, val));
+            out.push_str(&format!("{}.{}={}\n", prefix, k, val));
+        }
+    };
+    for v in Variant::ALL {
+        write_stats(v.key(), &st.get(v));
+        for (level, _) in v.levels() {
+            if let Some(g) = st.levels.get(&(v, *level)) {
+                write_stats(&format!("{}.{}", v.key(), level), g);
+            }
         }
     }
     out
@@ -212,7 +311,14 @@ pub fn from_text(text: &str) -> (Settings, Stats) {
             None => (None, k),
         };
         if let Some(var) = variant {
-            set_game_stat(st.game(var), field, v);
+            match field.split_once('.') {
+                Some((key, field)) => {
+                    if let Some((level, _)) = var.levels().iter().find(|l| l.0 == key) {
+                        set_game_stat(st.levels.entry((var, *level)).or_default(), field, v);
+                    }
+                }
+                None => set_game_stat(st.game(var), field, v),
+            }
             continue;
         }
         match field {
@@ -245,10 +351,12 @@ pub fn from_text(text: &str) -> (Settings, Stats) {
             "daily_streak" => st.daily_streak = v.parse().unwrap_or(0),
             "daily_best" => st.daily_best = v.parse().unwrap_or(0),
             "daily_wins" => st.daily_wins = v.parse().unwrap_or(0),
+            "daily_days" => st.daily_days = v.split(',').filter_map(|d| d.parse().ok()).collect(),
             // Earlier versions: Klondike statistics without a prefix.
             other => set_game_stat(st.game(Variant::Klondike), other, v),
         }
     }
+    st.mark_streak_days();
     (s, st)
 }
 
@@ -261,6 +369,7 @@ fn set_game_stat(g: &mut GameStats, field: &str, v: &str) {
         "best_time" => g.best_time = v.parse().ok(),
         "best_moves" => g.best_moves = v.parse().ok(),
         "best_score" => g.best_score = v.parse().ok(),
+        "won_no_hints" => g.won_no_hints = v.parse().unwrap_or(0),
         _ => {}
     }
 }
@@ -346,6 +455,9 @@ pub fn clear_game() {
 // Dates, for the daily challenge
 // ---------------------------------------------------------------------------
 
+/// The first day on the calendar of daily challenges.
+pub const FIRST_DAILY: u32 = 20260101;
+
 /// Today's date on this computer or phone, as a number like 20261211.
 pub fn today() -> u32 {
     #[cfg(windows)]
@@ -427,11 +539,36 @@ pub fn to_days(date: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// "December" for 20261211.
+pub fn month_name(date: u32) -> &'static str {
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    MONTHS[((date / 100) % 100).clamp(1, 12) as usize - 1]
+}
+
 /// "Dec 11" for 20261211.
 pub fn short_date(date: u32) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let m = ((date / 100) % 100).clamp(1, 12) as usize;
-    format!("{} {}", MONTHS[m - 1], date % 100)
+    format!("{} {}", &month_name(date)[..3], date % 100)
+}
+
+/// Like `short_date`, with the year if it isn't this one: "Dec 11, 2026".
+pub fn date_with_year(date: u32) -> String {
+    if date / 10_000 == today() / 10_000 {
+        short_date(date)
+    } else {
+        format!("{}, {}", short_date(date), date / 10_000)
+    }
+}
+
+/// The first day of the month before (-1) or after (1) the one `date` is in.
+pub fn next_month(date: u32, step: i64) -> u32 {
+    let first = to_days(date / 100 * 100 + 1);
+    let there = if step < 0 { first - 1 } else { first + 31 };
+    from_days(there) / 100 * 100 + 1
+}
+
+/// The day of the week: 0 for Monday to 6 for Sunday.
+pub fn weekday(date: u32) -> usize {
+    (to_days(date) + 3).rem_euclid(7) as usize // 1970-01-01 was a Thursday
 }
 
 #[cfg(test)]
@@ -454,14 +591,16 @@ mod tests {
             ..Default::default()
         };
         let mut st = Stats::default();
-        *st.game(Variant::FreeCell) = GameStats { played: 5, won: 4, streak: 2, best_streak: 3, best_time: Some(200), best_moves: Some(90), best_score: None };
+        *st.game(Variant::FreeCell) = GameStats { played: 5, won: 4, streak: 2, best_streak: 3, best_time: Some(200), best_moves: Some(90), best_score: None, won_no_hints: 1 };
         st.vegas_bank = -37;
         st.daily_last = 20261211;
         st.daily_streak = 4;
+        st.daily_days = (20261208..=20261211).chain([20260214]).collect();
         let (s2, st2) = from_text(&to_text(&s, &st));
         assert_eq!(s2, s);
         assert_eq!(st2.get(Variant::FreeCell), st.get(Variant::FreeCell));
         assert_eq!((st2.vegas_bank, st2.daily_last, st2.daily_streak), (-37, 20261211, 4));
+        assert_eq!(st2.daily_days, st.daily_days);
     }
 
     #[test]
@@ -470,6 +609,66 @@ mod tests {
         assert_eq!(st.get(Variant::Klondike).played, 12);
         assert_eq!(s.options.draw_count, 3);
         assert!(!s.sound);
+        assert!(st.daily_days.is_empty());
+    }
+
+    #[test]
+    fn days_of_an_old_streak_are_marked() {
+        let (_, st) = from_text("daily_last=20261202\ndaily_streak=3\ndaily_best=5\ndaily_wins=9\n");
+        assert_eq!(st.daily_days.iter().copied().collect::<Vec<_>>(), [20261130, 20261201, 20261202]);
+        assert_eq!(st.daily_wins, 9);
+    }
+
+    #[test]
+    fn past_challenges_leave_the_streak_alone() {
+        let mut st = Stats::default();
+        st.daily_won(20261210, true);
+        st.daily_won(20261211, true);
+        assert_eq!((st.daily_streak, st.daily_wins), (2, 2));
+        st.daily_won(20261105, false);
+        st.daily_won(20261105, false); // again: not counted twice
+        st.daily_won(20261210, false);
+        assert_eq!((st.daily_streak, st.daily_best, st.daily_last, st.daily_wins), (2, 2, 20261211, 3));
+        assert!(st.daily_days.contains(&20261105));
+        st.daily_won(20261212, true);
+        assert_eq!(st.daily_streak, 3);
+        // Catching up on a missed day doesn't mend the streak.
+        st.daily_won(20261213, false);
+        st.daily_won(20261214, true);
+        assert_eq!((st.daily_streak, st.daily_best), (1, 3));
+    }
+
+    #[test]
+    fn levels_and_hints_are_kept_apart() {
+        // A file from before levels were kept.
+        let (s, mut st) = from_text("klondike.played=10\nklondike.won=4\nklondike.streak=2\nklondike.best_time=100\n");
+        let k = Variant::Klondike;
+        assert_eq!(st.tracked(k), (0, 0));
+        st.record_played(k, "draw1");
+        st.record_win(k, "draw1", Win { secs: 200, moves: 120, score: Some(500), hinted: false });
+        st.record_played(k, "draw3");
+        st.record_win(k, "draw3", Win { secs: 90, moves: 130, score: Some(400), hinted: true });
+        st.record_played(k, "draw3");
+        st.record_loss(k, "draw3");
+        let (_, st) = from_text(&to_text(&s, &st));
+        let all = st.get(k);
+        assert_eq!((all.played, all.won, all.won_no_hints), (13, 6, 1));
+        assert_eq!((all.streak, all.best_streak, all.best_time), (0, 4, Some(90)));
+        assert_eq!(st.tracked(k), (3, 2));
+        let one = st.get_level(k, "draw1");
+        assert_eq!((one.played, one.won, one.won_no_hints, one.streak, one.best_time), (1, 1, 1, 1, Some(200)));
+        let three = st.get_level(k, "draw3");
+        assert_eq!((three.played, three.won, three.won_no_hints, three.streak, three.best_streak), (2, 1, 0, 0, 1));
+    }
+
+    #[test]
+    fn resetting_clears_one_game_at_every_level() {
+        let mut st = Stats::default();
+        st.record_played(Variant::Spider, "suits4");
+        st.record_played(Variant::FreeCell, "standard");
+        st.reset(Variant::Spider);
+        assert_eq!((st.get(Variant::Spider).played, st.tracked(Variant::Spider)), (0, (0, 0)));
+        assert_eq!((st.get(Variant::FreeCell).played, st.tracked(Variant::FreeCell)), (1, (1, 0)));
     }
 
     #[test]
@@ -479,5 +678,7 @@ mod tests {
         assert_eq!(to_days(20270101) - to_days(20261231), 1);
         assert_eq!(to_days(20240301) - to_days(20240228), 2, "leap year");
         assert_eq!(short_date(20261211), "Dec 11");
+        assert_eq!((next_month(20261211, 1), next_month(20260131, 1), next_month(20260115, -1)), (20270101, 20260201, 20251201));
+        assert_eq!((weekday(20261226), weekday(20261228), weekday(19700101)), (5, 0, 3));
     }
 }

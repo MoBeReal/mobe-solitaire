@@ -12,15 +12,20 @@ use crate::{format_money, format_time, App, Panel};
 use macroquad::prelude::*;
 use solitaire::games::{Options, Variant};
 use solitaire::Scoring;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     Nothing,
     Close,
+    Games,
     Choose(Variant),
     NewGame,
     Restart,
     Daily,
+    Calendar,
+    Month(i64),
+    PlayDay(u32),
     Rules,
     ByNumber,
     NumberGame(Variant),
@@ -49,6 +54,7 @@ pub enum Action {
     Large(bool),
     CardStyle(settings::CardStyle),
     TestSound,
+    StatsLevel(Option<&'static str>),
     ResetStats,
     /// Yes, drop the game in progress and start the new one.
     Leave,
@@ -95,6 +101,8 @@ enum Look {
     Slider(f32),
     TableSwatch(usize, bool),
     BackSwatch(usize, bool),
+    WeekDay,
+    Day { won: bool, today: bool, open: bool },
 }
 
 struct Widget {
@@ -111,6 +119,8 @@ struct Rows<'a, 'b> {
     w: f32,
     y: f32,
     u: f32,
+    /// Where a second column should start, if there must be one (otherwise wherever suits).
+    split: Option<f32>,
     out: Vec<Widget>,
 }
 
@@ -120,7 +130,7 @@ const SLIDER_VALUE_W: f32 = 62.0;
 impl<'a, 'b> Rows<'a, 'b> {
     fn new(b: &'a Board<'b>, panel: &Area) -> Rows<'a, 'b> {
         let u = b.ui;
-        Rows { b, x: panel.x + 22.0 * u, w: panel.w - 44.0 * u, y: panel.y + 16.0 * u, u, out: Vec::new() }
+        Rows { b, x: panel.x + 22.0 * u, w: panel.w - 44.0 * u, y: panel.y + 16.0 * u, u, split: None, out: Vec::new() }
     }
 
     /// The finished panel: as tall as its contents, centred below the header.
@@ -145,7 +155,8 @@ impl<'a, 'b> Rows<'a, 'b> {
         let first = self.out.iter().filter(|w| w.look != Look::Title).map(|w| w.area.y).fold(f32::MAX, f32::min);
         // Start the second column at the row that leaves the taller column shortest.
         let taller = |split: f32| (split - first).max(self.y - split);
-        let split = self.out.iter().map(|w| w.area.y).filter(|&y| y > first).fold(self.y, |best, y| if taller(y) < taller(best) { y } else { best });
+        let best_split = || self.out.iter().map(|w| w.area.y).filter(|&y| y > first).fold(self.y, |best, y| if taller(y) < taller(best) { y } else { best });
+        let split = self.split.unwrap_or_else(best_split);
         let wide = 2.0 * self.w + gap;
         for w in &mut self.out {
             if w.look == Look::Title {
@@ -275,6 +286,31 @@ impl<'a, 'b> Rows<'a, 'b> {
         self.y += h + 2.0 * self.u;
     }
 
+    /// A month of daily challenges, a row per week from Monday. Always six rows, so that
+    /// what's below stays put from month to month.
+    fn month(&mut self, month: u32, today: u32, won: &BTreeSet<u32>) {
+        let gap = 5.0 * self.u;
+        let w = (self.w - 6.0 * gap) / 7.0;
+        let h = 36.0 * self.u;
+        let x = self.x;
+        let column = |i: usize| x + i as f32 * (w + gap);
+        for (i, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].iter().enumerate() {
+            self.push(Area { x: column(i), y: self.y, w, h: 20.0 * self.u }, Look::WeekDay, *name, Action::Nothing);
+        }
+        self.y += 24.0 * self.u;
+        let first = settings::weekday(month);
+        let days = settings::to_days(settings::next_month(month, 1)) - settings::to_days(month);
+        for k in 0..days as usize {
+            let date = month + k as u32;
+            let cell = first + k;
+            let a = Area { x: column(cell % 7), y: self.y + (cell / 7) as f32 * (h + gap), w, h };
+            let open = date <= today;
+            let look = Look::Day { won: won.contains(&date), today: date == today, open };
+            self.push(a, look, (k + 1).to_string(), if open { Action::PlayDay(date) } else { Action::Nothing });
+        }
+        self.y += 6.0 * (h + gap) + 3.0 * self.u;
+    }
+
     fn gap(&mut self, px: f32) {
         self.y += px * self.u;
     }
@@ -307,9 +343,10 @@ impl App {
                 r.gap(6.0);
                 r.buttons(&[("New game", Action::NewGame, false), ("Restart deal", Action::Restart, false)]);
                 let today = settings::today();
-                let done = self.stats.daily_last == today;
+                let done = self.stats.daily_days.contains(&today);
                 let daily = format!("Daily challenge, {}{}", settings::short_date(today), if done { "  (done)" } else { "" });
                 r.buttons(&[(&daily, Action::Daily, self.daily == Some(today))]);
+                r.buttons(&[("Past daily challenges", Action::Calendar, false)]);
                 r.buttons(&[("Play a deal by number", Action::ByNumber, false)]);
                 r.buttons(&[("How to play", Action::Rules, false), ("Close", Action::Close, false)]);
                 if self.pending.is_none() {
@@ -395,11 +432,22 @@ impl App {
                 let mut r = Rows::new(b, &panel);
                 let v = self.game.variant();
                 r.title(&format!("{} statistics", v.name()));
-                let g = self.stats.get(v);
+                let levels = v.levels();
+                let level = self.stats_level.filter(|_| levels.len() > 1);
+                if levels.len() > 1 {
+                    let mut items = vec![("All", Action::StatsLevel(None), level.is_none())];
+                    items.extend(levels.iter().map(|(key, label)| (*label, Action::StatsLevel(Some(key)), level == Some(*key))));
+                    r.buttons(&items);
+                }
+                let g = level.map_or_else(|| self.stats.get(v), |l| self.stats.get_level(v, l));
+                let (tracked_played, tracked_won) = self.stats.tracked(v);
                 let rate = (g.won * 100 + g.played / 2).checked_div(g.played).unwrap_or(0);
                 let none = || "-".to_string();
                 r.stat("Games played", g.played.to_string());
                 r.stat("Games won", format!("{}  ({}%)", g.won, rate));
+                // Hints weren't kept at first, so this is out of the wins since they are.
+                let known = if level.is_some() { g.won } else { tracked_won };
+                r.stat("Won without hints", if known > 0 { format!("{} of {}", g.won_no_hints, known) } else { none() });
                 r.stat("Current streak", g.streak.to_string());
                 r.stat("Best streak", g.best_streak.to_string());
                 r.stat("Fastest win", g.best_time.map(|t| format_time(t as u64)).unwrap_or_else(none));
@@ -408,7 +456,18 @@ impl App {
                     r.stat("Best score", g.best_score.map(|t| t.to_string()).unwrap_or_else(none));
                 }
                 if v == Variant::Klondike {
-                    r.stat("Vegas total", format_money(self.stats.vegas_bank));
+                    // Every level has the same rows, so the buttons stay put when switching.
+                    let vegas = level.map_or(true, |l| l.starts_with("vegas"));
+                    r.stat("Vegas total", if vegas { format_money(self.stats.vegas_bank) } else { none() });
+                }
+                let earlier = self.stats.get(v).played.saturating_sub(tracked_played);
+                if earlier > 0 {
+                    let games = if earlier == 1 { "1 earlier game".to_string() } else { format!("{} earlier games", earlier) };
+                    r.note(&if levels.len() > 1 {
+                        format!("{} from before levels and hints were tracked: counted under All only.", games)
+                    } else {
+                        format!("{} from before hints were tracked.", games)
+                    });
                 }
                 r.gap(6.0);
                 let st = &self.stats;
@@ -418,8 +477,8 @@ impl App {
                 r.stat("Sound", if self.sound_working { "Working" } else { "Not working" }.to_string());
                 r.note(&self.sound_status);
                 r.gap(4.0);
-                let reset = if self.confirm_reset { wording("Click again to reset", "Tap to confirm") } else { wording("Reset these statistics", "Reset") };
-                r.buttons(&[("Play test sound", Action::TestSound, false), (reset, Action::ResetStats, false)]);
+                let reset = if self.confirm_reset { wording("Click again to reset", "Tap to confirm").to_string() } else { format!("Reset all {}", v.name()) };
+                r.buttons(&[("Play test sound", Action::TestSound, false), (&reset, Action::ResetStats, false)]);
                 r.buttons(&[("Close", Action::Close, false)]);
                 r.finish(panel)
             }
@@ -441,6 +500,24 @@ impl App {
                 }
                 r.gap(10.0);
                 r.buttons(&[("Close", Action::Close, false)]);
+                r.finish(panel)
+            }
+            Panel::Calendar => {
+                let panel = self.panel_area(b, 440.0, 520.0);
+                let mut r = Rows::new(b, &panel);
+                let (month, today) = (self.calendar_month, settings::today());
+                r.title(&format!("{} {}", settings::month_name(month), month / 10_000));
+                r.month(month, today, &self.stats.daily_days);
+                r.split = Some(r.y);
+                let name = |step: i64| settings::month_name(settings::next_month(month, step));
+                let (before, after) = (format!("\u{2039} {}", name(-1)), format!("{} \u{203a}", name(1)));
+                let turn = |step: i64| if self.can_turn_calendar(step) { Action::Month(step) } else { Action::Nothing };
+                r.buttons(&[(&before, turn(-1), false), (&after, turn(1), false)]);
+                let won = self.stats.daily_days.iter().filter(|d| *d / 100 == month / 100).count();
+                r.stat("Won this month", won.to_string());
+                r.note("Pick a day to play its challenge. Only those started on their own day count towards your streak.");
+                r.gap(4.0);
+                r.buttons(&[("Back", Action::Games, false), ("Close", Action::Close, false)]);
                 r.finish(panel)
             }
             Panel::Leave => {
@@ -500,6 +577,23 @@ impl App {
                         b.text_fit(&w.text, a, size, TEXT_SOFT);
                     } else {
                         b.text_fit(&w.text, a, 24.0 * u, HIGHLIGHT);
+                    }
+                }
+                Look::Button { .. } if w.action == Action::Nothing => b.text_fit(&w.text, a, size, with_alpha(TEXT_SOFT, 0.45)),
+                Look::WeekDay => b.text_fit(&w.text, a, 13.0 * u, TEXT_SOFT),
+                Look::Day { open: false, .. } => b.text_fit(&w.text, a, size, with_alpha(TEXT_SOFT, 0.45)),
+                Look::Day { won, today, .. } => {
+                    if today {
+                        rounded_rect(a.x - 2.5 * u, a.y - 2.5 * u, a.w + 5.0 * u, a.h + 5.0 * u, 8.0 * u, HIGHLIGHT);
+                    }
+                    let colour = if a.contains(m) { theme.button_hover } else if won { theme.button_on } else { theme.button };
+                    rounded_rect(a.x, a.y, a.w, a.h, 6.0 * u, colour);
+                    if won {
+                        // The number moves over for a gold star.
+                        b.text_centered(&w.text, a.x + a.w * 0.34, a.y + a.h / 2.0, size, TEXT_LIGHT);
+                        b.text_centered("\u{2605}", a.x + a.w * 0.78, a.y + a.h / 2.0, 15.0 * u, HIGHLIGHT);
+                    } else {
+                        b.text_fit(&w.text, a, size, TEXT_LIGHT);
                     }
                 }
                 Look::Button { on } => {
@@ -611,8 +705,20 @@ impl App {
         }
     }
 
-    /// Start a new game (`Choose`, `NewGame`, `Daily` or `PlayNumber`), asking first if that would drop a
-    /// game in progress.
+    fn can_turn_calendar(&self, step: i64) -> bool {
+        let to = settings::next_month(self.calendar_month, step);
+        (settings::FIRST_DAILY..=settings::today()).contains(&to)
+    }
+
+    /// Show the month before (-1) or after (1) on the calendar.
+    pub fn turn_calendar(&mut self, step: i64) {
+        if self.can_turn_calendar(step) {
+            self.calendar_month = settings::next_month(self.calendar_month, step);
+        }
+    }
+
+    /// Start a new game (`Choose`, `NewGame`, `Daily`, `PlayDay` or `PlayNumber`), asking first if
+    /// that would drop a game in progress.
     pub fn start_or_ask(&mut self, b: &Board, action: Action) {
         if self.in_progress() {
             self.leaving = action;
@@ -627,6 +733,7 @@ impl App {
             Action::Choose(v) => self.new_game(b, v, None, None),
             Action::Daily => self.new_game(b, Variant::Klondike, None, Some(settings::today())),
             Action::PlayNumber => self.play_number(b),
+            Action::PlayDay(date) => self.new_game(b, Variant::Klondike, None, Some(date)),
             _ => self.new_game(b, self.game.variant(), None, None),
         }
     }
@@ -650,6 +757,23 @@ impl App {
             }
             Action::Restart => {
                 self.restart(b);
+                return;
+            }
+            Action::Calendar => {
+                self.calendar_month = settings::today() / 100 * 100 + 1;
+                self.panel = Panel::Calendar;
+            }
+            Action::Games => self.panel = Panel::Game,
+            Action::Month(step) => {
+                self.turn_calendar(step);
+                return;
+            }
+            Action::PlayDay(date) => {
+                if self.daily == Some(date) && !self.game.is_won() {
+                    self.panel = Panel::None; // already playing it
+                } else {
+                    self.start_or_ask(b, action);
+                }
                 return;
             }
             Action::Rules => self.panel = Panel::Rules,
@@ -704,13 +828,15 @@ impl App {
                 self.effects.push((get_time(), crate::effects::Effect::TestSound));
                 self.say(if self.sound_working { "Playing a test sound at full volume." } else { "Sound isn't working, so the test can't play." });
             }
+            Action::StatsLevel(level) => {
+                self.stats_level = level;
+                self.confirm_reset = false;
+                return;
+            }
             Action::ResetStats => {
                 if self.confirm_reset {
                     let v = self.game.variant();
-                    *self.stats.game(v) = Default::default();
-                    if v == Variant::Klondike {
-                        self.stats.vegas_bank = 0;
-                    }
+                    self.stats.reset(v);
                     self.confirm_reset = false;
                     self.say(format!("{} statistics reset.", v.name()));
                 } else {
