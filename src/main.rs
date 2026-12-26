@@ -244,6 +244,7 @@ pub enum Panel {
     Settings,
     Stats,
     Rules,
+    Number,
     Calendar,
     Leave, // asks before dropping a game in progress
 }
@@ -391,6 +392,8 @@ pub struct App {
     /// Looking back found no win even from the first move of this deal.
     never_winnable: bool,
     panel: Panel,
+    /// What's been filled in on the "Play a deal by number" panel.
+    entry: panels::NumberEntry,
     confirm_reset: bool,
     stats_level: Option<&'static str>, // the level the Stats panel shows; None for all
     leaving: panels::Action, // the new game waiting for an answer in the Leave panel
@@ -408,6 +411,7 @@ impl App {
         let (settings, stats) = settings::load();
         let game = AnyGame::new(settings.variant, 1, &settings.options);
         let mut app = App {
+            entry: panels::NumberEntry::new(settings.variant, settings.options),
             settings,
             stats,
             initial: game.clone(),
@@ -539,7 +543,7 @@ impl App {
         self.panel = Panel::None;
         let search = seed.is_none() && (daily.is_some() || (self.settings.winnable && variant.has_solver()));
         if !search {
-            self.deal(b, variant, seed.unwrap_or_else(new_seed), daily);
+            self.deal(b, variant, seed.unwrap_or_else(new_seed), daily, self.options_for(daily));
             return;
         }
         let opts = self.options_for(daily);
@@ -558,7 +562,26 @@ impl App {
         self.pending = Some(Pending { variant, daily, rx });
     }
 
-    fn deal(&mut self, b: &Board, variant: Variant, seed: u64, daily: Option<u32>) {
+    /// Deal the game chosen on the "Play a deal by number" panel. Its options are for this
+    /// deal only: the player's own settings stay as they are.
+    fn play_number(&mut self, b: &Board) {
+        let Some(seed) = self.entry.number() else { return };
+        self.record_abandoned();
+        self.panel = Panel::None;
+        self.deal(b, self.entry.variant, seed, None, self.entry.options);
+        self.say(format!("{}. Good luck!", self.deal_name()));
+    }
+
+    /// The deal on the table, as you'd tell it to a friend: "Klondike #2026, draw 1".
+    fn deal_name(&self) -> String {
+        let name = format!("{} #{}", self.game.variant().name(), self.seed);
+        match self.game.deal_options() {
+            Some(options) => format!("{}, {}", name, options),
+            None => name,
+        }
+    }
+
+    fn deal(&mut self, b: &Board, variant: Variant, seed: u64, daily: Option<u32>, options: Options) {
         self.plan = None;
         self.planner = None;
         self.look_back = None;
@@ -573,7 +596,7 @@ impl App {
         self.seed = seed;
         self.daily = daily;
         self.daily_late = daily.is_some_and(|d| d != settings::today());
-        self.game = AnyGame::new(variant, seed, &self.options_for(daily));
+        self.game = AnyGame::new(variant, seed, &options);
         self.initial = self.game.clone();
         self.history.clear();
         self.redo.clear();
@@ -1504,7 +1527,7 @@ impl App {
         if let Some(p) = &self.pending {
             if let Ok(seed) = p.rx.try_recv() {
                 let (variant, daily) = (p.variant, p.daily);
-                self.deal(b, variant, seed, daily);
+                self.deal(b, variant, seed, daily, self.options_for(daily));
                 if let Some(date) = daily {
                     let which = if self.daily_late { "Past challenge" } else { "Today's challenge" };
                     self.say(format!("{}: {}. Good luck!", which, settings::date_with_year(date)));
@@ -1617,6 +1640,10 @@ impl App {
             } else {
                 self.selected = None;
             }
+            return;
+        }
+        if self.panel == Panel::Number {
+            self.number_keys(b);
             return;
         }
         if self.panel == Panel::Calendar {

@@ -54,17 +54,23 @@ To try the phone layout on a computer, set the `SOLITAIRE_PHONE` environment var
 
 ## Picking a game
 
-Open **Game** to switch between the five games, start a new deal, restart the current deal from the beginning, play the **daily challenge** or a past one, or read **How to play** for the game you're in. Your last choice of game is remembered.
+Open **Game** to switch between the five games, start a new deal, restart the current deal from the beginning, play the **daily challenge** or a past one, play **a deal by number**, or read **How to play** for the game you're in. Your last choice of game is remembered.
 
 If you close the window in the middle of a game, it's saved, and the next start picks up exactly where you left off, including Undo and Redo.
 
-Choosing another game, a new deal or a daily challenge (today's or a past one) in the middle of a game asks first, because leaving it counts as a loss and ends your winning streak. **Restart deal** doesn't ask, because Undo takes it back.
+Choosing another game, a new deal, a deal by number or a daily challenge (today's or a past one) in the middle of a game asks first, because leaving it counts as a loss and ends your winning streak. **Restart deal** doesn't ask, because Undo takes it back.
 
 ### Daily challenge
 
 One deal per day, the same for everyone, and always a deal the solver has shown can be won. It's Klondike (draw 1). The Game panel shows today's date and marks it "(done)" once you've won it. Statistics track your daily wins and your streak of consecutive days.
 
 **Game → Past daily challenges** opens a calendar of every challenge since January 2026. Days you've won have a gold star, and today has a gold border. Pick any day to play it; the buttons below (or the left and right arrow keys) change the month. A past challenge you win gets its star and counts in your daily wins, but only a challenge you start on its own day counts towards the streak. Versions up to 0.8.1 kept only your latest streak, so days won before that streak have no star.
+
+### Play a deal by number
+
+Every deal has a number, so you can challenge a friend to the same cards, on Windows or Android. The bottom of the Game panel shows the number of the deal you're playing, with the options that matter, such as "Klondike #2026, draw 1".
+
+To play a number, open **Game → Play a deal by number**, choose the game and its options (draw and scoring for Klondike, suits for Spider), and type or tap the number, then **Play**. Those options are for that deal only and don't change your Settings. FreeCell numbers are the classic Microsoft ones.
 
 ### Winnable deals only
 
@@ -96,6 +102,7 @@ Each game's rules are under **Game → How to play**. In short:
 | Redo | **Redo** | Y, Ctrl+Y or Ctrl+Shift+Z |
 | Restart this deal | Game → Restart deal (can be undone) | R |
 | New game | Game → New game | N |
+| Play a deal by number | Game → Play a deal by number | Type the number, Backspace to erase, Enter to play |
 | Pause | **Pause** | P (Space or Enter also resume) |
 | Statistics | **Stats** | Esc closes any panel |
 | Settings | Gear button | |
@@ -243,7 +250,7 @@ The `web` folder holds the page for a future browser version; it isn't set up fo
 - `src/draw.rs`: card paper, shadows, suit symbols, card backs, table colours and icons. Like the faces, everything is drawn from shapes, so there are no image files and the cards stay sharp at any size.
 - `src/phone.rs`: the touch layout switch, and talking to Android.
 - `android/`: the Android app: its Java activity, manifest, icon and build script.
-- `src/panels.rs`: the Game, Settings, Statistics, How to play and daily challenge calendar panels.
+- `src/panels.rs`: the Game, Play a deal by number, Settings, Statistics, How to play and daily challenge calendar panels.
 - `src/settings.rs`: settings, statistics and their files.
 - `src/effects.rs`: playing sounds and music, particles, and the win cascade.
 - `src/sound.rs`: the synthesized sound effects and the three music pieces.
