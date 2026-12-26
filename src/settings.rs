@@ -4,7 +4,7 @@
 
 use solitaire::games::{Options, Variant};
 use solitaire::Scoring;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Animations {
@@ -126,6 +126,7 @@ pub struct Stats {
     pub daily_streak: u32,
     pub daily_best: u32,
     pub daily_wins: u32,
+    pub daily_days: BTreeSet<u32>, // every date whose challenge has been won, for the calendar
 }
 
 impl Stats {
@@ -135,6 +136,30 @@ impl Stats {
 
     pub fn get(&self, v: Variant) -> GameStats {
         self.games.get(&v).cloned().unwrap_or_default()
+    }
+
+    /// The daily challenge for `date` was won. Only one played on its own day counts
+    /// towards the streak; a past one is marked on the calendar and added to the total.
+    pub fn daily_won(&mut self, date: u32, on_its_day: bool) {
+        if self.daily_days.insert(date) {
+            self.daily_wins += 1;
+        }
+        if on_its_day && self.daily_last != date {
+            let yesterday = from_days(to_days(date) - 1);
+            self.daily_streak = if self.daily_last == yesterday { self.daily_streak + 1 } else { 1 };
+            self.daily_best = self.daily_best.max(self.daily_streak);
+            self.daily_last = date;
+        }
+    }
+
+    /// Earlier versions kept only the last date won and the streak: the days of that
+    /// streak are known, so mark them.
+    fn mark_streak_days(&mut self) {
+        if self.daily_last < FIRST_DAILY {
+            return;
+        }
+        let last = to_days(self.daily_last);
+        self.daily_days.extend((0..self.daily_streak.min(3660) as i64).map(|k| from_days(last - k)));
     }
 }
 
@@ -174,6 +199,7 @@ pub fn to_text(s: &Settings, st: &Stats) -> String {
         ("daily_streak", st.daily_streak.to_string()),
         ("daily_best", st.daily_best.to_string()),
         ("daily_wins", st.daily_wins.to_string()),
+        ("daily_days", st.daily_days.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(",")),
     ] {
         out.push_str(&format!("{}={}\n", k, v));
     }
@@ -245,10 +271,12 @@ pub fn from_text(text: &str) -> (Settings, Stats) {
             "daily_streak" => st.daily_streak = v.parse().unwrap_or(0),
             "daily_best" => st.daily_best = v.parse().unwrap_or(0),
             "daily_wins" => st.daily_wins = v.parse().unwrap_or(0),
+            "daily_days" => st.daily_days = v.split(',').filter_map(|d| d.parse().ok()).collect(),
             // Earlier versions: Klondike statistics without a prefix.
             other => set_game_stat(st.game(Variant::Klondike), other, v),
         }
     }
+    st.mark_streak_days();
     (s, st)
 }
 
@@ -346,6 +374,9 @@ pub fn clear_game() {
 // Dates, for the daily challenge
 // ---------------------------------------------------------------------------
 
+/// The first day on the calendar of daily challenges.
+pub const FIRST_DAILY: u32 = 20260101;
+
 /// Today's date on this computer or phone, as a number like 20261211.
 pub fn today() -> u32 {
     #[cfg(windows)]
@@ -427,11 +458,36 @@ pub fn to_days(date: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// "December" for 20261211.
+pub fn month_name(date: u32) -> &'static str {
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    MONTHS[((date / 100) % 100).clamp(1, 12) as usize - 1]
+}
+
 /// "Dec 11" for 20261211.
 pub fn short_date(date: u32) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let m = ((date / 100) % 100).clamp(1, 12) as usize;
-    format!("{} {}", MONTHS[m - 1], date % 100)
+    format!("{} {}", &month_name(date)[..3], date % 100)
+}
+
+/// Like `short_date`, with the year if it isn't this one: "Dec 11, 2026".
+pub fn date_with_year(date: u32) -> String {
+    if date / 10_000 == today() / 10_000 {
+        short_date(date)
+    } else {
+        format!("{}, {}", short_date(date), date / 10_000)
+    }
+}
+
+/// The first day of the month before (-1) or after (1) the one `date` is in.
+pub fn next_month(date: u32, step: i64) -> u32 {
+    let first = to_days(date / 100 * 100 + 1);
+    let there = if step < 0 { first - 1 } else { first + 31 };
+    from_days(there) / 100 * 100 + 1
+}
+
+/// The day of the week: 0 for Monday to 6 for Sunday.
+pub fn weekday(date: u32) -> usize {
+    (to_days(date) + 3).rem_euclid(7) as usize // 1970-01-01 was a Thursday
 }
 
 #[cfg(test)]
@@ -458,10 +514,12 @@ mod tests {
         st.vegas_bank = -37;
         st.daily_last = 20261211;
         st.daily_streak = 4;
+        st.daily_days = (20261208..=20261211).chain([20260214]).collect();
         let (s2, st2) = from_text(&to_text(&s, &st));
         assert_eq!(s2, s);
         assert_eq!(st2.get(Variant::FreeCell), st.get(Variant::FreeCell));
         assert_eq!((st2.vegas_bank, st2.daily_last, st2.daily_streak), (-37, 20261211, 4));
+        assert_eq!(st2.daily_days, st.daily_days);
     }
 
     #[test]
@@ -470,6 +528,33 @@ mod tests {
         assert_eq!(st.get(Variant::Klondike).played, 12);
         assert_eq!(s.options.draw_count, 3);
         assert!(!s.sound);
+        assert!(st.daily_days.is_empty());
+    }
+
+    #[test]
+    fn days_of_an_old_streak_are_marked() {
+        let (_, st) = from_text("daily_last=20261202\ndaily_streak=3\ndaily_best=5\ndaily_wins=9\n");
+        assert_eq!(st.daily_days.iter().copied().collect::<Vec<_>>(), [20261130, 20261201, 20261202]);
+        assert_eq!(st.daily_wins, 9);
+    }
+
+    #[test]
+    fn past_challenges_leave_the_streak_alone() {
+        let mut st = Stats::default();
+        st.daily_won(20261210, true);
+        st.daily_won(20261211, true);
+        assert_eq!((st.daily_streak, st.daily_wins), (2, 2));
+        st.daily_won(20261105, false);
+        st.daily_won(20261105, false); // again: not counted twice
+        st.daily_won(20261210, false);
+        assert_eq!((st.daily_streak, st.daily_best, st.daily_last, st.daily_wins), (2, 2, 20261211, 3));
+        assert!(st.daily_days.contains(&20261105));
+        st.daily_won(20261212, true);
+        assert_eq!(st.daily_streak, 3);
+        // Catching up on a missed day doesn't mend the streak.
+        st.daily_won(20261213, false);
+        st.daily_won(20261214, true);
+        assert_eq!((st.daily_streak, st.daily_best), (1, 3));
     }
 
     #[test]
@@ -479,5 +564,7 @@ mod tests {
         assert_eq!(to_days(20270101) - to_days(20261231), 1);
         assert_eq!(to_days(20240301) - to_days(20240228), 2, "leap year");
         assert_eq!(short_date(20261211), "Dec 11");
+        assert_eq!((next_month(20261211, 1), next_month(20260131, 1), next_month(20260115, -1)), (20270101, 20260201, 20251201));
+        assert_eq!((weekday(20261226), weekday(20261228), weekday(19700101)), (5, 0, 3));
     }
 }
