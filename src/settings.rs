@@ -106,7 +106,7 @@ impl Default for Settings {
     }
 }
 
-/// Statistics for one game.
+/// Statistics for one game, or for one level of it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GameStats {
     pub played: u32,
@@ -116,11 +116,24 @@ pub struct GameStats {
     pub best_time: Option<u32>,
     pub best_moves: Option<u32>,
     pub best_score: Option<i32>,
+    /// Wins without asking for a hint. Kept since the levels are.
+    pub won_no_hints: u32,
+}
+
+/// A win, as the statistics see it.
+#[derive(Clone, Copy, Debug)]
+pub struct Win {
+    pub secs: u32,
+    pub moves: u32,
+    pub score: Option<i32>, // points, not Vegas dollars
+    pub hinted: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stats {
     pub games: HashMap<Variant, GameStats>,
+    /// The same, split by level. Games from before levels were kept are only in `games`.
+    pub levels: HashMap<(Variant, &'static str), GameStats>,
     pub vegas_bank: i32,
     pub daily_last: u32, // date of the last daily challenge won (yyyymmdd)
     pub daily_streak: u32,
@@ -135,6 +148,58 @@ impl Stats {
 
     pub fn get(&self, v: Variant) -> GameStats {
         self.games.get(&v).cloned().unwrap_or_default()
+    }
+
+    pub fn get_level(&self, v: Variant, level: &'static str) -> GameStats {
+        self.levels.get(&(v, level)).cloned().unwrap_or_default()
+    }
+
+    /// Games played and won since levels and hints have been kept.
+    pub fn tracked(&self, v: Variant) -> (u32, u32) {
+        self.levels.iter().filter(|(k, _)| k.0 == v).fold((0, 0), |(p, w), (_, g)| (p + g.played, w + g.won))
+    }
+
+    /// Update a game's totals and its level alike.
+    fn both(&mut self, v: Variant, level: &'static str, change: impl Fn(&mut GameStats)) {
+        change(self.game(v));
+        change(self.levels.entry((v, level)).or_default());
+    }
+
+    pub fn record_played(&mut self, v: Variant, level: &'static str) {
+        self.both(v, level, |g| g.played += 1);
+    }
+
+    pub fn record_loss(&mut self, v: Variant, level: &'static str) {
+        self.both(v, level, |g| g.streak = 0);
+    }
+
+    pub fn record_win(&mut self, v: Variant, level: &'static str, win: Win) {
+        self.both(v, level, |g| {
+            g.won += 1;
+            g.won_no_hints += !win.hinted as u32;
+            g.streak += 1;
+            g.best_streak = g.best_streak.max(g.streak);
+            g.best_time = Some(g.best_time.map_or(win.secs, |b| b.min(win.secs)));
+            g.best_moves = Some(g.best_moves.map_or(win.moves, |b| b.min(win.moves)));
+            if let Some(s) = win.score {
+                g.best_score = Some(g.best_score.map_or(s, |b| b.max(s)));
+            }
+        });
+    }
+
+    /// A game in progress, saved before levels were kept, is already in the totals:
+    /// add it to its level too.
+    pub fn adopt_played(&mut self, v: Variant, level: &'static str) {
+        self.levels.entry((v, level)).or_default().played += 1;
+    }
+
+    /// Clear a game's statistics, at every level.
+    pub fn reset(&mut self, v: Variant) {
+        self.games.remove(&v);
+        self.levels.retain(|k, _| k.0 != v);
+        if v == Variant::Klondike {
+            self.vegas_bank = 0;
+        }
     }
 }
 
@@ -177,8 +242,7 @@ pub fn to_text(s: &Settings, st: &Stats) -> String {
     ] {
         out.push_str(&format!("{}={}\n", k, v));
     }
-    for v in Variant::ALL {
-        let g = st.get(v);
+    let mut write_stats = |prefix: &str, g: &GameStats| {
         let opt = |x: Option<String>| x.unwrap_or_default();
         for (k, val) in [
             ("played", g.played.to_string()),
@@ -188,8 +252,17 @@ pub fn to_text(s: &Settings, st: &Stats) -> String {
             ("best_time", opt(g.best_time.map(|x| x.to_string()))),
             ("best_moves", opt(g.best_moves.map(|x| x.to_string()))),
             ("best_score", opt(g.best_score.map(|x| x.to_string()))),
+            ("won_no_hints", g.won_no_hints.to_string()),
         ] {
-            out.push_str(&format!("{}.{}={}\n", v.key(), k, val));
+            out.push_str(&format!("{}.{}={}\n", prefix, k, val));
+        }
+    };
+    for v in Variant::ALL {
+        write_stats(v.key(), &st.get(v));
+        for (level, _) in v.levels() {
+            if let Some(g) = st.levels.get(&(v, *level)) {
+                write_stats(&format!("{}.{}", v.key(), level), g);
+            }
         }
     }
     out
@@ -212,7 +285,14 @@ pub fn from_text(text: &str) -> (Settings, Stats) {
             None => (None, k),
         };
         if let Some(var) = variant {
-            set_game_stat(st.game(var), field, v);
+            match field.split_once('.') {
+                Some((key, field)) => {
+                    if let Some((level, _)) = var.levels().iter().find(|l| l.0 == key) {
+                        set_game_stat(st.levels.entry((var, *level)).or_default(), field, v);
+                    }
+                }
+                None => set_game_stat(st.game(var), field, v),
+            }
             continue;
         }
         match field {
@@ -261,6 +341,7 @@ fn set_game_stat(g: &mut GameStats, field: &str, v: &str) {
         "best_time" => g.best_time = v.parse().ok(),
         "best_moves" => g.best_moves = v.parse().ok(),
         "best_score" => g.best_score = v.parse().ok(),
+        "won_no_hints" => g.won_no_hints = v.parse().unwrap_or(0),
         _ => {}
     }
 }
@@ -454,7 +535,7 @@ mod tests {
             ..Default::default()
         };
         let mut st = Stats::default();
-        *st.game(Variant::FreeCell) = GameStats { played: 5, won: 4, streak: 2, best_streak: 3, best_time: Some(200), best_moves: Some(90), best_score: None };
+        *st.game(Variant::FreeCell) = GameStats { played: 5, won: 4, streak: 2, best_streak: 3, best_time: Some(200), best_moves: Some(90), best_score: None, won_no_hints: 1 };
         st.vegas_bank = -37;
         st.daily_last = 20261211;
         st.daily_streak = 4;
@@ -470,6 +551,39 @@ mod tests {
         assert_eq!(st.get(Variant::Klondike).played, 12);
         assert_eq!(s.options.draw_count, 3);
         assert!(!s.sound);
+    }
+
+    #[test]
+    fn levels_and_hints_are_kept_apart() {
+        // A file from before levels were kept.
+        let (s, mut st) = from_text("klondike.played=10\nklondike.won=4\nklondike.streak=2\nklondike.best_time=100\n");
+        let k = Variant::Klondike;
+        assert_eq!(st.tracked(k), (0, 0));
+        st.record_played(k, "draw1");
+        st.record_win(k, "draw1", Win { secs: 200, moves: 120, score: Some(500), hinted: false });
+        st.record_played(k, "draw3");
+        st.record_win(k, "draw3", Win { secs: 90, moves: 130, score: Some(400), hinted: true });
+        st.record_played(k, "draw3");
+        st.record_loss(k, "draw3");
+        let (_, st) = from_text(&to_text(&s, &st));
+        let all = st.get(k);
+        assert_eq!((all.played, all.won, all.won_no_hints), (13, 6, 1));
+        assert_eq!((all.streak, all.best_streak, all.best_time), (0, 4, Some(90)));
+        assert_eq!(st.tracked(k), (3, 2));
+        let one = st.get_level(k, "draw1");
+        assert_eq!((one.played, one.won, one.won_no_hints, one.streak, one.best_time), (1, 1, 1, 1, Some(200)));
+        let three = st.get_level(k, "draw3");
+        assert_eq!((three.played, three.won, three.won_no_hints, three.streak, three.best_streak), (2, 1, 0, 0, 1));
+    }
+
+    #[test]
+    fn resetting_clears_one_game_at_every_level() {
+        let mut st = Stats::default();
+        st.record_played(Variant::Spider, "suits4");
+        st.record_played(Variant::FreeCell, "standard");
+        st.reset(Variant::Spider);
+        assert_eq!((st.get(Variant::Spider).played, st.tracked(Variant::Spider)), (0, (0, 0)));
+        assert_eq!((st.get(Variant::FreeCell).played, st.tracked(Variant::FreeCell)), (1, (1, 0)));
     }
 
     #[test]
