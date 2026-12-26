@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "mobe-solitaire"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "macroquad",
  "winresource",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "mobe-solitaire-android"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "macroquad",
  "mobe-solitaire",
