@@ -41,6 +41,8 @@ pub enum Action {
     CardStyle(settings::CardStyle),
     TestSound,
     ResetStats,
+    /// Yes, drop the game in progress and start the new one.
+    Leave,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -357,6 +359,25 @@ impl App {
                 r.buttons(&[("Close", Action::Close, false)]);
                 r.finish(panel)
             }
+            Panel::Leave => {
+                let panel = self.panel_area(b, 440.0, 220.0);
+                let mut r = Rows::new(b, &panel);
+                r.title("Leave this game?");
+                let streak = self.stats.get(self.game.variant()).streak;
+                r.note(&if !self.counted || self.recorded {
+                    "Your game in progress will be gone. It won't change your statistics.".to_string()
+                } else if streak > 0 {
+                    format!("It will count as a loss and end your winning streak of {}.", streak)
+                } else {
+                    "It will count as a loss.".to_string()
+                });
+                if !is_phone() {
+                    r.note("Enter starts the new game. Esc keeps this one.");
+                }
+                r.gap(6.0);
+                r.buttons(&[("Keep playing", Action::Close, true), ("New game", Action::Leave, false)]);
+                r.finish(panel)
+            }
             Panel::None => (Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, Vec::new()),
         }
     }
@@ -466,6 +487,25 @@ impl App {
         }
     }
 
+    /// Start a new game (`Choose`, `NewGame` or `Daily`), asking first if that would drop a
+    /// game in progress.
+    pub fn start_or_ask(&mut self, b: &Board, action: Action) {
+        if self.in_progress() {
+            self.leaving = action;
+            self.panel = Panel::Leave;
+        } else {
+            self.start(b, action);
+        }
+    }
+
+    pub fn start(&mut self, b: &Board, action: Action) {
+        match action {
+            Action::Choose(v) => self.new_game(b, v, None, None),
+            Action::Daily => self.new_game(b, Variant::Klondike, None, Some(settings::today())),
+            _ => self.new_game(b, self.game.variant(), None, None),
+        }
+    }
+
     fn act(&mut self, b: &Board, action: Action) {
         let s = &mut self.settings;
         // Changes that affect how a game is dealt start a fresh deal if the current one
@@ -475,20 +515,16 @@ impl App {
         match action {
             Action::Nothing => {}
             Action::Close => self.panel = Panel::None,
-            Action::Choose(v) => {
-                self.new_game(b, v, None, None);
+            Action::Choose(_) | Action::NewGame | Action::Daily => {
+                self.start_or_ask(b, action);
                 return;
             }
-            Action::NewGame => {
-                self.new_game(b, self.game.variant(), None, None);
+            Action::Leave => {
+                self.start(b, self.leaving);
                 return;
             }
             Action::Restart => {
                 self.restart(b);
-                return;
-            }
-            Action::Daily => {
-                self.new_game(b, Variant::Klondike, None, Some(settings::today()));
                 return;
             }
             Action::Rules => self.panel = Panel::Rules,
@@ -540,7 +576,7 @@ impl App {
         }
         self.save_settings();
         if let Some(v) = redeal {
-            if self.game.variant() == v && self.game.moves() == 0 && self.daily.is_none() {
+            if self.game.variant() == v && !self.in_progress() && self.game.moves() == 0 && self.daily.is_none() {
                 self.new_game(b, v, None, None);
                 self.panel = Panel::Settings;
             } else {
