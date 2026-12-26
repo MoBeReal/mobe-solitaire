@@ -56,7 +56,9 @@ To try the phone layout on a computer, set the `SOLITAIRE_PHONE` environment var
 
 Open **Game** to switch between the five games, start a new deal, restart the current deal from the beginning, play the **daily challenge**, or read **How to play** for the game you're in. Your last choice of game is remembered.
 
-If you close the window in the middle of a game, it's saved, and the next start picks up exactly where you left off (including Undo).
+If you close the window in the middle of a game, it's saved, and the next start picks up exactly where you left off, including Undo and Redo.
+
+Choosing another game, a new deal or the daily challenge in the middle of a game asks first, because leaving it counts as a loss and ends your winning streak. **Restart deal** doesn't ask, because Undo takes it back.
 
 ### Daily challenge
 
@@ -180,7 +182,7 @@ Klondike and Spider can also be seen by level, with the buttons at the top of th
 
 A win counts as **without hints** if no hint was shown at any time in that deal, even one you undid or restarted from. **Auto** and **Finish the game** don't count as hints. Games played before levels and hints were tracked stay in the totals, and the panel says how many there are.
 
-A game counts as played once you make a move, and starting a new game before winning counts as a loss.
+A game counts as played once you make a move, and starting a new game before winning counts as a loss (the game asks first).
 
 The files are kept in one folder:
 
@@ -189,7 +191,7 @@ The files are kept in one folder:
 - Linux: `~/.config/Solitaire`
 - Android: the app's own folder, which uninstalling the app erases
 
-It holds `stats.txt` (statistics and settings), `current-game.txt` (the saved game in progress) and `sound-check.txt`. Setting the `SOLITAIRE_DIR` environment variable uses a different folder instead.
+It holds `stats.txt` (statistics and settings), `current-game.txt` (the saved game in progress, with its Undo and Redo) and `sound-check.txt`. Setting the `SOLITAIRE_DIR` environment variable uses a different folder instead.
 
 ### If you hear no sound
 

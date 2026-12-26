@@ -362,6 +362,28 @@ impl AnyGame {
     }
 }
 
+const UNDO: &str = "---undo---";
+const REDO: &str = "---redo---";
+
+/// The positions Undo and Redo lead back to, oldest first, to go at the end of a saved game.
+pub fn save_history(undo: &[AnyGame], redo: &[AnyGame]) -> String {
+    let part = |mark: &str, games: &[AnyGame]| -> String { games.iter().map(|g| format!("{}\n{}", mark, g.save_text())).collect() };
+    part(UNDO, undo) + &part(REDO, redo)
+}
+
+/// Take the Undo and Redo positions off the end of a saved game: what's left of the text,
+/// then the two lists. If any position is damaged, or from another game, its list is empty.
+pub fn split_history(text: &str, variant: Variant) -> (&str, Vec<AnyGame>, Vec<AnyGame>) {
+    let end = [UNDO, REDO].iter().filter_map(|m| text.find(m)).min().unwrap_or(text.len());
+    let (rest, history) = text.split_at(end);
+    let (undo, redo) = history.split_at(history.find(REDO).unwrap_or(history.len()));
+    let read = |part: &str, mark: &str| -> Vec<AnyGame> {
+        let games = part.split(mark).skip(1).map(|t| AnyGame::load_text(t).filter(|g| g.variant() == variant));
+        games.collect::<Option<_>>().unwrap_or_default()
+    };
+    (rest, read(undo, UNDO), read(redo, REDO))
+}
+
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
@@ -820,6 +842,45 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), Variant::ALL.iter().map(|v| v.levels().len()).sum::<usize>());
+    }
+
+    #[test]
+    fn undo_and_redo_survive_saving() {
+        let texts = |games: &[AnyGame]| games.iter().map(|g| g.save_text()).collect::<Vec<_>>();
+        for v in Variant::ALL {
+            // Every position of a whole game, played by following the hints.
+            for seed in 0..12 {
+                let mut games = vec![AnyGame::new(v, seed, &Options::default())];
+                while let Some(m) = games.last().unwrap().hint() {
+                    let mut next = games.last().unwrap().clone();
+                    next.apply(m).unwrap();
+                    games.push(next);
+                }
+                let (undo, redo) = games.split_at(games.len() / 2);
+                let head = format!("seed=5\n{}", games[0].save_text());
+                let text = format!("{}{}", head, save_history(undo, redo));
+                let (rest, undo_back, redo_back) = split_history(&text, v);
+                assert_eq!(rest, head);
+                assert_eq!(texts(&undo_back), texts(undo), "{:?} seed {}", v, seed);
+                assert_eq!(texts(&redo_back), texts(redo), "{:?} seed {}", v, seed);
+            }
+        }
+        let g = AnyGame::new(Variant::Klondike, 5, &Options::default());
+        let head = g.save_text();
+        let both = format!("{}{}", head, save_history(&[g.clone(), g.clone()], &[g.clone()]));
+        let sizes = |text: &str, v: Variant| {
+            let (rest, undo, redo) = split_history(text, v);
+            assert_eq!(rest, head);
+            (undo.len(), redo.len())
+        };
+        assert_eq!(sizes(&both, Variant::Klondike), (2, 1));
+        assert_eq!(sizes(&both, Variant::FreeCell), (0, 0), "another game");
+        assert_eq!(sizes(&head, Variant::Klondike), (0, 0), "a game saved by an earlier version");
+        assert_eq!(sizes(&format!("{}{}", head, save_history(&[], &[g.clone()])), Variant::Klondike), (0, 1));
+        // A damaged position empties its own list only.
+        let first = both.find(UNDO).unwrap();
+        let damaged = format!("{}{}", &both[..first], both[first..].replacen("draw=1", "draw=9", 1));
+        assert_eq!(sizes(&damaged, Variant::Klondike), (0, 1));
     }
 
     #[test]

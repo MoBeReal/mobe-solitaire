@@ -27,7 +27,7 @@ use draw::*;
 use effects::{Cascade, CascadeState, Effect, Fx, Particles, Sounds};
 use macroquad::prelude::*;
 use settings::{Animations, Settings, Stats};
-use solitaire::games::{AnyGame, GMove, Options, PileKind, Saved, Variant};
+use solitaire::games::{save_history, split_history, AnyGame, GMove, Options, PileKind, Saved, Variant};
 use solitaire::{solver, Card, SUITS};
 use sound::Sfx;
 use std::collections::{HashMap, HashSet};
@@ -243,6 +243,7 @@ pub enum Panel {
     Settings,
     Stats,
     Rules,
+    Leave, // asks before dropping a game in progress
 }
 
 /// Cards the player has picked up with the mouse.
@@ -380,6 +381,7 @@ pub struct App {
     panel: Panel,
     confirm_reset: bool,
     stats_level: Option<&'static str>, // the level the Stats panel shows; None for all
+    leaving: panels::Action, // the new game waiting for an answer in the Leave panel
     slider: Option<panels::Action>,
     focus: Option<(usize, usize)>,    // keyboard: the pile and card in focus
     selected: Option<(usize, usize)>, // keyboard: cards picked up
@@ -432,6 +434,7 @@ impl App {
             panel: Panel::None,
             confirm_reset: false,
             stats_level: None,
+            leaving: panels::Action::NewGame,
             slider: None,
             focus: None,
             selected: None,
@@ -595,14 +598,16 @@ impl App {
             return;
         }
         let text = format!(
-            "seed={}\nelapsed={}\ncounted={}\nhinted={}\ndaily={}\n{}---initial---\n{}",
+            "seed={}\nelapsed={}\ncounted={}\nrecorded={}\nhinted={}\ndaily={}\n{}---initial---\n{}{}",
             self.seed,
             self.elapsed(),
             self.counted as u8,
+            self.recorded as u8,
             self.hinted as u8,
             self.daily.unwrap_or(0),
             self.game.save_text(),
-            self.initial.save_text()
+            self.initial.save_text(),
+            save_history(&self.history, &self.redo)
         );
         settings::save_game(&text);
     }
@@ -615,16 +620,20 @@ impl App {
         if game.is_won() {
             return false;
         }
+        let (initial, history, redo) = split_history(initial, game.variant());
+        self.history = history;
+        self.redo = redo;
         self.initial = AnyGame::load_text(initial).filter(|g| g.variant() == game.variant()).unwrap_or_else(|| game.clone());
         self.settings.variant = game.variant();
         self.game = game;
         self.seed = head.num("seed").unwrap_or(0);
         self.daily = head.num::<u32>("daily").filter(|d| *d > 0);
         self.counted = head.num::<u8>("counted") == Some(1);
+        self.recorded = head.num::<u8>("recorded") == Some(1);
         let hinted = head.num::<u8>("hinted");
         // Saved by an earlier version: whether it had hints isn't known, so don't claim it had none.
         self.hinted = hinted.map_or(self.counted, |h| h == 1);
-        if hinted.is_none() && self.counted {
+        if hinted.is_none() && self.counted && !self.recorded {
             self.stats.adopt_played(self.game.variant(), self.game.level());
             self.save_settings();
         }
@@ -639,6 +648,11 @@ impl App {
         self.start_anims(&before, &b, Order::Deal, DEAL_STAGGER * 0.5, Fx::Deal);
         self.say("Welcome back: your last game is just as you left it.");
         true
+    }
+
+    /// Whether a new game now would throw away one that has been started.
+    fn in_progress(&self) -> bool {
+        !self.game.is_won() && (self.game.moves() > 0 || (self.counted && !self.recorded))
     }
 
     /// A game that was started but not won counts as a loss.
@@ -1564,7 +1578,11 @@ impl App {
             return;
         }
         if self.panel != Panel::None {
-            return; // a panel is open: only Esc and the mouse work
+            // A panel is open: only Esc and the mouse work, except to answer a question.
+            if self.panel == Panel::Leave && is_key_pressed(KeyCode::Enter) {
+                self.start(b, self.leaving);
+            }
+            return;
         }
         if self.paused_at.is_some() {
             if is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::Enter) {
@@ -1588,7 +1606,7 @@ impl App {
         } else if is_key_pressed(KeyCode::U) || (ctrl && is_key_pressed(KeyCode::Z)) {
             self.undo(b);
         } else if is_key_pressed(KeyCode::N) {
-            self.new_game(b, self.game.variant(), None, None);
+            self.start_or_ask(b, panels::Action::NewGame);
         } else if is_key_pressed(KeyCode::R) {
             self.restart(b);
         } else if is_key_pressed(KeyCode::P) {
