@@ -91,6 +91,7 @@ Each game's rules are under **Game → How to play**. In short:
 | Hint | **Hint** | H |
 | Auto (send cards to the foundations) | **Auto** | A |
 | Finish the game (when it's essentially solved) | **Finish the game** in the message bar, or **Auto** | F or A |
+| See where the win slipped away | The button at the bottom, or Game → Where did the win slip away? | W |
 | Undo | **Undo** (unlimited) | U or Ctrl+Z |
 | Redo | **Redo** | Y, Ctrl+Y or Ctrl+Shift+Z |
 | Restart this deal | Game → Restart deal (can be undone) | R |
@@ -117,7 +118,17 @@ In Klondike, FreeCell, Pyramid and TriPeaks, a small note left of the game's nam
 
 If a single move turns a winnable game into one with no win found, the **Undo** button lights up for a few seconds. It flashes, a ring of colour runs round its border, and sparks fly off it (only the ring with Minimal animations). A message says how many Undos take the move back. Undoing stops it at once. A "Can't tell" result never sets it off.
 
-While it checks a new position, the last answer stays, dimmed. The solver looks at the face-down cards too, so "Winnable" means a win exists, not that any sensible play will find it. To play without knowing, turn off **Show if winnable** in Settings.
+#### Where the win slipped away
+
+When no win is left, a **See where the win slipped away** button appears at the bottom of the window. Click it, press W, or choose **Game → Where did the win slip away?** The game looks back through your moves (usually in a few seconds) and puts the last position you could have won from on the table. Your move is outlined in orange, and one that still wins in yellow and blue. From there:
+
+- **Play solution** plays a winning line to the end, one step at a time, and can be paused. It's the shortest line a quick search finds, though a shorter one may exist.
+- **Try it myself** takes you back to that position to play on, as if you had pressed Undo that many times. Redo brings your moves back.
+- **Back to my game** (or Esc) returns to your game just as you left it.
+
+The clock stands still while you look, and the solution never counts as a win in your statistics. It works in Klondike, FreeCell, Pyramid and TriPeaks; Spider is too large for the solver. Some positions, most often in Pyramid, are too complex to settle, and then it says so. If the deal had no win to begin with, it says that too.
+
+While the solver checks a new position, the last answer stays, dimmed. The solver looks at the face-down cards too, so "Winnable" means a win exists, not that any sensible play will find it. To play without knowing, turn off **Show if winnable** in Settings.
 
 The clock **pauses** by itself after two minutes without input, and the cards are hidden while paused.
 
@@ -182,7 +193,7 @@ For each game: played, won, win rate, wins without hints, streaks, fastest win, 
 
 Klondike and Spider can also be seen by level, with the buttons at the top of the panel: Draw 1, Draw 3, Vegas 1 and Vegas 3 (Vegas, drawing 1 or 3) for Klondike, and 1, 2 or 4 suits for Spider. The daily challenge counts as Draw 1.
 
-A win counts as **without hints** if no hint was shown at any time in that deal, even one you undid or restarted from. **Auto** and **Finish the game** don't count as hints. Games played before levels and hints were tracked stay in the totals, and the panel says how many there are.
+A win counts as **without hints** if no hint was shown at any time in that deal, even one you undid or restarted from. Seeing where the win slipped away counts as a hint. **Auto** and **Finish the game** don't count as hints. Games played before levels and hints were tracked stay in the totals, and the panel says how many there are.
 
 A game counts as played once you make a move, and starting a new game before winning counts as a loss (the game asks first).
 
@@ -224,8 +235,9 @@ The `web` folder holds the page for a future browser version; it isn't set up fo
 - `src/lib.rs`: cards and the Klondike rules (also used by the text version).
 - `src/games.rs`: what all five games have in common. Each game describes its piles and table layout, which moves are legal, hints, scoring and saving; the window version draws and animates any game from that description.
 - `src/freecell.rs`, `src/spider.rs`, `src/pyramid.rs`, `src/tripeaks.rs`: the other four games. FreeCell deals match the classic Microsoft numbering (deal #1 is the same as in Windows).
-- `src/solver.rs`: a depth-first search that proves deals winnable and plans the winning line hints follow; also picks the daily challenge.
+- `src/solver.rs`: a depth-first search that proves deals winnable and plans the winning line hints follow; also finds the move that lost a game and a short solution, and picks the daily challenge.
 - `src/main.rs`: the window version: input, animation, hints, saving, and drawing the table.
+- `src/review.rs`: showing where the win slipped away, and playing the solution.
 - `src/board.rs`: card sizes and positions from the window size, scaled for high-resolution displays.
 - `src/cards.rs`: the card faces in the three card styles, including the pip layouts and the jack, queen and king pictures.
 - `src/draw.rs`: card paper, shadows, suit symbols, card backs, table colours and icons. Like the faces, everything is drawn from shapes, so there are no image files and the cards stay sharp at any size.
