@@ -10,6 +10,9 @@ const STOCK: usize = 0;
 const DONE: usize = 1;
 const COLS: usize = 9;
 
+/// The levels statistics are kept for.
+pub const LEVELS: &[(&str, &str)] = &[("suits1", "1 suit"), ("suits2", "2 suits"), ("suits4", "4 suits")];
+
 #[derive(Clone, Debug)]
 pub struct Spider {
     pub stock: Vec<Card>,
@@ -139,6 +142,14 @@ impl Spider {
 impl Patience for Spider {
     fn variant(&self) -> Variant {
         Variant::Spider
+    }
+
+    fn level(&self) -> &'static str {
+        match self.suits {
+            1 => "suits1",
+            2 => "suits2",
+            _ => "suits4",
+        }
     }
 
     fn piles(&self) -> Vec<&[Card]> {

@@ -178,7 +178,11 @@ cargo test dump_sounds -- --ignored
 
 ### Statistics
 
-For each game: played, won, win rate, streaks, fastest win, fewest moves and best score, plus the Vegas total and daily-challenge record. Each game's statistics can be reset separately from the Stats panel.
+For each game: played, won, win rate, wins without hints, streaks, fastest win, fewest moves and best score, plus the Vegas total and daily-challenge record. Each game's statistics can be reset separately from the Stats panel, which clears all of its levels.
+
+Klondike and Spider can also be seen by level, with the buttons at the top of the panel: Draw 1, Draw 3, Vegas 1 and Vegas 3 (Vegas, drawing 1 or 3) for Klondike, and 1, 2 or 4 suits for Spider. The daily challenge counts as Draw 1.
+
+A win counts as **without hints** if no hint was shown at any time in that deal, even one you undid or restarted from. **Auto** and **Finish the game** don't count as hints. Games played before levels and hints were tracked stay in the totals, and the panel says how many there are.
 
 A game counts as played once you make a move, and starting a new game before winning counts as a loss (the game asks first).
 
