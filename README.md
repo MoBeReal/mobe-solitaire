@@ -12,7 +12,9 @@ Five solitaire games in one small program for Windows and Android, written in Ru
 
 Get the latest `MoBeSolitaire-…-windows-x64.exe` from [Releases](https://github.com/MoBeReal/mobe-solitaire/releases). There's nothing to install: put it anywhere and double-click it. Windows may warn about an unknown publisher the first time, because the program isn't digitally signed: choose **More info**, then **Run anyway**.
 
-On an Android phone (Android 11 or later), download the latest `MoBeSolitaire-…-android.apk` from the same page and open it. Android asks once whether your browser or file app may install apps. The game needs no permissions and never goes online.
+On an Android phone (Android 11 or later), download the latest `MoBeSolitaire-…-android.apk` from the same page and open it. Android asks once whether your browser or file app may install apps.
+
+After that, the game can [update itself](#updates). It goes online only for that.
 
 ## Build it yourself
 
@@ -215,6 +217,19 @@ The files are kept in one folder:
 
 It holds `stats.txt` (statistics and settings), `current-game.txt` (the saved game in progress, with its Undo and Redo) and `sound-check.txt`. Setting the `SOLITAIRE_DIR` environment variable uses a different folder instead.
 
+### Updates
+
+The version is at the bottom of the Game panel, and in **Game → Updates**.
+
+When the game starts (and once a day if it stays open), it asks GitHub whether there's a newer version. If there is, a button at the bottom of the window says so for a few seconds, and **Updates** in the Game panel becomes **Update available**. Nothing is downloaded until you choose **Update now**:
+
+- **Windows**: the new version is downloaded, takes the place of the old one and starts by itself, with your game as you left it. The file keeps its name, so shortcuts still work, even if that name has the old version number in it. If the game is in a folder it can't write to, get the new version from the release page instead.
+- **Android**: the new version is downloaded, then Android asks whether to install it. The first time, Android also asks you to allow installs from this game, and may close the game when you do: open it and choose **Update now** again.
+
+Each download is checked against the size and SHA-256 that GitHub gives for it. **What's new** opens the release page in your browser.
+
+To stop the automatic check, turn off **Check at start** on the Updates panel. **Check now** still works. The check sends nothing about you or your games. Versions up to 0.9.0 can't update themselves: download the next one by hand. Mac and Linux have no downloads, so there the game only says that a new version is out.
+
 ### If you hear no sound
 
 1. Check that `Cargo.toml` turns on macroquad's audio feature: `macroquad = { version = "0.4", features = ["audio"] }`. Without it, the game runs silently and the debug build prints `warn: macroquad's "audio" feature disabled`.
@@ -252,7 +267,8 @@ The `web` folder holds the page for a future browser version; it isn't set up fo
 - `src/draw.rs`: card paper, shadows, suit symbols, card backs, table colours and icons. Like the faces, everything is drawn from shapes, so there are no image files and the cards stay sharp at any size.
 - `src/phone.rs`: the touch layout switch, and talking to Android.
 - `android/`: the Android app: its Java activity, manifest, icon and build script.
-- `src/panels.rs`: the Game, Play a deal by number, Settings, Statistics, How to play and daily challenge calendar panels.
+- `src/panels.rs`: the Game, Play a deal by number, Settings, Statistics, How to play, Updates and daily challenge calendar panels.
+- `src/update.rs`: looking for a new version on GitHub, downloading and installing it. It finds the files by how their names end, so keep those endings in `.github/workflows/build.yml`.
 - `src/settings.rs`: settings, statistics and their files.
 - `src/effects.rs`: playing sounds and music, particles, and the win cascade.
 - `src/sound.rs`: the synthesized sound effects and the three music pieces.

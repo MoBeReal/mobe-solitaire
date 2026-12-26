@@ -5,9 +5,11 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Process;
 import android.system.ErrnoException;
@@ -25,8 +27,12 @@ import android.widget.FrameLayout;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 
 import quad_native.QuadNative;
 
@@ -41,6 +47,9 @@ public class MainActivity extends Activity {
 
     /** Tells the game whether it's on screen (src/phone.rs). */
     private static native void setOnScreen(boolean on);
+
+    /** Tells the game that the file it asked for is here, or couldn't be fetched. */
+    private static native void fetched(boolean ok);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -158,6 +167,50 @@ public class MainActivity extends Activity {
     /** Called by the game when Back is pressed and there's nothing to close. */
     public void leave() {
         runOnUiThread(() -> moveTaskToBack(true));
+    }
+
+    /** Called by the game to fetch a file in the background; `fetched` says when it's done. */
+    public void fetch(String url, String to) {
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+                connection.setConnectTimeout(15000);
+                connection.setReadTimeout(30000);
+                connection.setRequestProperty("User-Agent", "MoBeSolitaire");
+                try (InputStream in = connection.getInputStream()) { // fails if GitHub refuses
+                    Files.copy(in, new File(to).toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    ok = true;
+                } finally {
+                    connection.disconnect();
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.w("MoBeSolitaire", "Couldn't fetch " + url, e);
+            }
+            fetched(ok);
+        }).start();
+    }
+
+    /** Called by the game when an update is downloaded: Android's installer takes over. */
+    public void installUpdate() {
+        open(new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(UpdateFile.ADDRESS, UpdateFile.TYPE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+    }
+
+    /** Called by the game to open a page in the browser. */
+    public void openPage(String url) {
+        open(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+    }
+
+    private void open(Intent intent) {
+        runOnUiThread(() -> {
+            try {
+                startActivity(intent);
+            } catch (RuntimeException e) { // nothing on this phone can open it
+                Log.w("MoBeSolitaire", "Couldn't open " + intent, e);
+            }
+        });
     }
 
     /** The view the game draws on. */

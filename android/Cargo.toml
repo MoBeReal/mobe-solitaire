@@ -3,7 +3,7 @@
 # Build it with android/build.sh; see the README.
 [package]
 name = "mobe-solitaire-android"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 description = "MoBe Solitaire for Android"
 license = "MIT"
@@ -17,6 +17,8 @@ crate-type = ["cdylib"]
 [dependencies]
 mobe-solitaire = { path = ".." }
 macroquad = { version = "0.4", features = ["audio"] }
+sha2 = "0.10"
+tinyjson = "2.5"
 
 [profile.release]
 opt-level = 3

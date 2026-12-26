@@ -80,6 +80,8 @@ pub struct Settings {
     pub four_colour: bool,
     pub large_text: bool,
     pub card_style: CardStyle,
+    /// Look for a newer version when the game starts.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -102,6 +104,7 @@ impl Default for Settings {
             large_text: false,
             // Cards are small on a phone, so start with the large rank and suit there.
             card_style: if cfg!(target_os = "android") { CardStyle::LargeIndex } else { CardStyle::Classic },
+            check_updates: true,
         }
     }
 }
@@ -259,6 +262,7 @@ pub fn to_text(s: &Settings, st: &Stats) -> String {
         ("four_colour", on_off(s.four_colour).to_string()),
         ("large_text", on_off(s.large_text).to_string()),
         ("card_style", s.card_style.name().to_string()),
+        ("check_updates", on_off(s.check_updates).to_string()),
         ("vegas_bank", st.vegas_bank.to_string()),
         ("daily_last", st.daily_last.to_string()),
         ("daily_streak", st.daily_streak.to_string()),
@@ -346,6 +350,7 @@ pub fn from_text(text: &str) -> (Settings, Stats) {
             "four_colour" => s.four_colour = on,
             "large_text" => s.large_text = on,
             "card_style" => s.card_style = CardStyle::from_name(v),
+            "check_updates" => s.check_updates = on,
             "vegas_bank" => st.vegas_bank = v.parse().unwrap_or(0),
             "daily_last" => st.daily_last = v.parse().unwrap_or(0),
             "daily_streak" => st.daily_streak = v.parse().unwrap_or(0),
@@ -393,6 +398,19 @@ fn folder() -> Option<std::path::PathBuf> {
         std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".config")))
     };
     base.map(|b| b.join("Solitaire"))
+}
+
+/// Where a file in the game's folder is, for what isn't kept as text here.
+pub fn file(name: &str) -> Option<std::path::PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Some(folder()?.join(name))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = name;
+        None
+    }
 }
 
 fn read(name: &str) -> Option<String> {
@@ -588,6 +606,7 @@ mod tests {
             back: 2,
             four_colour: true,
             card_style: CardStyle::LargeIndex,
+            check_updates: false,
             ..Default::default()
         };
         let mut st = Stats::default();
@@ -609,6 +628,7 @@ mod tests {
         assert_eq!(st.get(Variant::Klondike).played, 12);
         assert_eq!(s.options.draw_count, 3);
         assert!(!s.sound);
+        assert!(s.check_updates);
         assert!(st.daily_days.is_empty());
     }
 
