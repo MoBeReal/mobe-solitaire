@@ -22,6 +22,7 @@ pub enum Action {
     Choose(Variant),
     NewGame,
     Restart,
+    LookBack,
     Daily,
     Calendar,
     Month(i64),
@@ -342,6 +343,9 @@ impl App {
                 }
                 r.gap(6.0);
                 r.buttons(&[("New game", Action::NewGame, false), ("Restart deal", Action::Restart, false)]);
+                if current.has_solver() {
+                    r.buttons(&[("Where did the win slip away?", Action::LookBack, false)]);
+                }
                 let today = settings::today();
                 let done = self.stats.daily_days.contains(&today);
                 let daily = format!("Daily challenge, {}{}", settings::short_date(today), if done { "  (done)" } else { "" });
@@ -496,7 +500,7 @@ impl App {
                 } else {
                     r.note("Drag cards, or click a card to send it to the best place. Right-click a card to send it to its foundation.");
                     r.note("Keyboard: the arrow keys choose a card, and Enter (or Space) picks it up and puts it down.");
-                    r.note("Keys: D draw, U undo, Y redo, H hint, A auto, F finish, N new game, R restart, P pause, M music, S sound effects, Esc closes panels.");
+                    r.note("Keys: D draw, U undo, Y redo, H hint, W where the win slipped away, A auto, F finish, N new game, R restart, P pause, M music, S sound effects, Esc closes panels.");
                 }
                 r.gap(10.0);
                 r.buttons(&[("Close", Action::Close, false)]);
@@ -774,6 +778,10 @@ impl App {
                 } else {
                     self.start_or_ask(b, action);
                 }
+                return;
+            }
+            Action::LookBack => {
+                self.start_look_back();
                 return;
             }
             Action::Rules => self.panel = Panel::Rules,
