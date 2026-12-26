@@ -72,6 +72,8 @@ Every deal has a number, so you can challenge a friend to the same cards, on Win
 
 To play a number, open **Game → Play a deal by number**, choose the game and its options (draw and scoring for Klondike, suits for Spider), and type or tap the number, then **Play**. Those options are for that deal only and don't change your Settings. FreeCell numbers are the classic Microsoft ones.
 
+In versions up to 0.8.1, an odd number (except in FreeCell) dealt the same cards as the even number before it. Now every number has its own deal: to play an odd-numbered deal from an old version again, enter the number one lower.
+
 ### Winnable deals only
 
 Turn this on in **Settings** and every new deal is checked by the built-in solver first (Klondike, FreeCell, Pyramid and TriPeaks; Spider is too large to check). A "Shuffling for a deal you can win..." message shows for a second or so while it searches.

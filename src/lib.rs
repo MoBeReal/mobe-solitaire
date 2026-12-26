@@ -124,8 +124,12 @@ pub struct Rng(u64);
 
 impl Rng {
     pub fn new(seed: u64) -> Self {
-        // Mix the seed so small seeds still give well-spread numbers; never zero.
-        Rng((seed ^ 0x9E37_79B9_7F4A_7C15) | 1)
+        // Mix the seed so small seeds still give well-spread numbers. Every seed needs its
+        // own state, and zero (which would only ever give zeros) isn't allowed.
+        Rng(match seed ^ 0x9E37_79B9_7F4A_7C15 {
+            0 => 1,
+            state => state,
+        })
     }
 
     pub fn next_u64(&mut self) -> u64 {

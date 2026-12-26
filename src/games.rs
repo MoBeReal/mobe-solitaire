@@ -318,6 +318,23 @@ impl AnyGame {
         }
     }
 
+    /// The number that deals this game, which must be freshly dealt, given the one saved with
+    /// it. Up to version 0.8.1, an odd number (except in FreeCell) dealt the same cards as the
+    /// even one before it, so a game saved then may really be that even number.
+    pub fn deal_number(&self, saved: u64) -> u64 {
+        let options = match self {
+            AnyGame::Spider(g) => Options { spider_suits: g.suits, ..Options::default() },
+            _ => Options::default(),
+        };
+        let deals_this = |seed: u64| AnyGame::new(self.variant(), seed, &options).piles() == self.piles();
+        let even = saved & !1;
+        if !deals_this(saved) && deals_this(even) {
+            even
+        } else {
+            saved
+        }
+    }
+
     /// No useful move is left and the game isn't won.
     pub fn is_stuck(&self) -> bool {
         !self.is_won() && self.hint().is_none()
@@ -916,10 +933,38 @@ mod tests {
             (Variant::TriPeaks, 1, "7S JC QH AC 7H 3C 10H 9D QS AH", "2S"),
         ];
         for (v, spider_suits, first, last) in deals {
-            let g = AnyGame::new(v, 123_456_789, &Options { spider_suits, ..Options::default() });
+            let number = if v == Variant::FreeCell { 123_456_789 } else { 123_456_788 };
+            let g = AnyGame::new(v, number, &Options { spider_suits, ..Options::default() });
             let piles: Vec<String> = g.piles().iter().filter(|p| !p.is_empty()).map(|p| encode_pile(p).replace('#', "")).collect();
             assert!(piles[0].starts_with(first), "{:?}: {}", v, piles[0]);
             assert_eq!(piles.last().unwrap(), last, "{:?}", v);
+        }
+        // An odd number, which up to version 0.8.1 dealt the same as the one before it.
+        let odd = AnyGame::new(Variant::Klondike, 123_456_789, &Options::default());
+        assert_eq!(encode_pile(odd.piles().last().unwrap()).replace('#', ""), "7C 9C QC KS 2C 5C 3D");
+    }
+
+    #[test]
+    fn every_number_is_its_own_deal() {
+        for v in Variant::ALL {
+            let deals: std::collections::HashSet<String> = (0..2000).map(|n| AnyGame::new(v, n, &Options { spider_suits: 4, ..Options::default() }).save_text()).collect();
+            assert_eq!(deals.len(), 2000, "{:?}", v);
+        }
+    }
+
+    #[test]
+    fn old_saved_games_get_their_own_number() {
+        for v in Variant::ALL {
+            let opts = Options { draw_count: 3, scoring: Scoring::Vegas, spider_suits: 2 };
+            for number in [2026, 2027] {
+                assert_eq!(AnyGame::new(v, number, &opts).deal_number(number), number, "{:?}", v);
+            }
+            if v != Variant::FreeCell {
+                // Saved as #2027 by version 0.8.1, which dealt #2026's cards.
+                assert_eq!(AnyGame::new(v, 2026, &opts).deal_number(2027), 2026, "{:?}", v);
+            }
+            // A game that doesn't match either number keeps the one it has.
+            assert_eq!(AnyGame::new(v, 5000, &opts).deal_number(2027), 2027, "{:?}", v);
         }
     }
 

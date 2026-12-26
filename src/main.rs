@@ -673,7 +673,7 @@ impl App {
         self.initial = AnyGame::load_text(initial).filter(|g| g.variant() == game.variant()).unwrap_or_else(|| game.clone());
         self.settings.variant = game.variant();
         self.game = game;
-        self.seed = head.num("seed").unwrap_or(0);
+        self.seed = self.initial.deal_number(head.num("seed").unwrap_or(0));
         self.daily = head.num::<u32>("daily").filter(|d| *d > 0);
         self.daily_late = head.num::<u8>("daily_late") == Some(1);
         self.counted = head.num::<u8>("counted") == Some(1);
