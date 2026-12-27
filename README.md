@@ -12,7 +12,7 @@ Five solitaire games in one small program for Windows and Android, written in Ru
 
 Get the latest `MoBeSolitaire-…-windows-x64.exe` from [Releases](https://github.com/MoBeReal/mobe-solitaire/releases). There's nothing to install: put it anywhere and double-click it. Windows may warn about an unknown publisher the first time, because the program isn't digitally signed: choose **More info**, then **Run anyway**.
 
-On an Android phone (Android 11 or later), download the latest `MoBeSolitaire-…-android.apk` from the same page and open it. Android asks once whether your browser or file app may install apps.
+On an Android phone or tablet (Android 8 or later, 64-bit ARM), download the latest `MoBeSolitaire-…-android.apk` from the same page and open it. Android asks once whether your browser or file app may install apps.
 
 After that, the game can [update itself](#updates). It goes online only for that.
 

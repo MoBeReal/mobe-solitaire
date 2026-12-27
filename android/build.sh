@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Android app: android/out/MoBeSolitaire.apk (64-bit ARM, Android 11 or later).
+# Builds the Android app: android/out/MoBeSolitaire.apk (64-bit ARM, Android 8 or later).
 #
 # GitHub runs this for every push (.github/workflows/build.yml). To run it yourself, use
 # Linux, WSL or a Mac with:
@@ -13,7 +13,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-MIN_SDK=30
+MIN_SDK=26
 TARGET_SDK=35
 TARGET=aarch64-linux-android
 OUT=out

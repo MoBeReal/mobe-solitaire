@@ -10,16 +10,19 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
+import android.view.DisplayCutout;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -63,17 +66,34 @@ public class MainActivity extends Activity {
         setVolumeControlStream(AudioManager.STREAM_MUSIC); // the volume keys
 
         // Use the whole screen, but keep the cards clear of the camera hole.
-        WindowManager.LayoutParams window = getWindow().getAttributes();
-        window.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        getWindow().setAttributes(window);
-        getWindow().setDecorFitsSystemWindows(false);
+        // Android before 9 knows no camera holes.
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams window = getWindow().getAttributes();
+            window.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(window);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        }
 
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.BLACK);
         frame.setOnApplyWindowInsetsListener((view, insets) -> {
-            Insets hole = insets.getInsets(WindowInsets.Type.displayCutout());
-            view.setPadding(hole.left, hole.top, hole.right, hole.bottom);
-            return WindowInsets.CONSUMED;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets hole = insets.getInsets(WindowInsets.Type.displayCutout());
+                view.setPadding(hole.left, hole.top, hole.right, hole.bottom);
+                return WindowInsets.CONSUMED;
+            }
+            DisplayCutout hole = Build.VERSION.SDK_INT >= 28 ? insets.getDisplayCutout() : null;
+            if (hole != null) {
+                view.setPadding(hole.getSafeInsetLeft(), hole.getSafeInsetTop(),
+                        hole.getSafeInsetRight(), hole.getSafeInsetBottom());
+            } else {
+                view.setPadding(0, 0, 0, 0);
+            }
+            return insets.consumeSystemWindowInsets();
         });
         GameView game = new GameView(this);
         frame.addView(game);
@@ -110,6 +130,14 @@ public class MainActivity extends Activity {
 
     /** Hide the status and navigation bars; swiping from an edge shows them for a moment. */
     private void hideBars() {
+        if (Build.VERSION.SDK_INT < 30) {
+            // The older way to ask for the same.
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            return;
+        }
         WindowInsetsController bars = getWindow().getInsetsController();
         if (bars != null) {
             bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
@@ -236,8 +264,10 @@ public class MainActivity extends Activity {
 
         @Override
         public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-            // A card game doesn't need 120 frames a second; 60 is easier on the battery.
-            holder.getSurface().setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+            if (Build.VERSION.SDK_INT >= 30) {
+                // A card game doesn't need 120 frames a second; 60 is easier on the battery.
+                holder.getSurface().setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+            }
             QuadNative.surfaceOnSurfaceChanged(holder.getSurface(), width, height);
         }
 
