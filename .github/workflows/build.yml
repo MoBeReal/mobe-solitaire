@@ -82,7 +82,7 @@ jobs:
             echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/mobe.keystore"
             echo "KEYSTORE=$RUNNER_TEMP/mobe.keystore" >> "$GITHUB_ENV"
           elif [ "${{ github.ref_type }}" = "tag" ]; then
-            echo "::error::Add the ANDROID_KEYSTORE secret before releasing (see the README)."
+            echo "::error::Add the ANDROID_KEYSTORE secret before releasing (see docs/DEVELOPING.md)."
             exit 1
           else
             echo "::warning::No ANDROID_KEYSTORE secret: this .apk is signed with a temporary key."

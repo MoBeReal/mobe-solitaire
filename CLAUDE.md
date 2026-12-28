@@ -34,6 +34,6 @@ Phone layout on a computer (PowerShell): `$env:SOLITAIRE_PHONE=1; cargo run --re
 - No personal information in any file: no real name, employer, email address or local user path. The public name is MoBeReal.
 - Commit, push or tag only when asked. Commits use the name MoBeReal and its GitHub noreply address.
 - There is no `rustfmt.toml`. Match the style around the change, and don't reformat whole files.
-- Update `README.md` when behaviour, options or files change. It has the full feature list and the code map: read it before exploring.
+- `README.md` is for users: keep it short, with the same headings as the other projects. `docs/DEVELOPING.md` has the code map, signing and releases: read it before exploring. Update both when behaviour, options or files change.
 - Releases: set the version in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, commit, then push a matching `v*` tag. GitHub builds and publishes it, and stops if the tag and version differ.
 - Share the .exe that GitHub builds. A local build contains the Windows user folder name.

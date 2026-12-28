@@ -1,6 +1,6 @@
 # The Android version of MoBe Solitaire. It builds the same source as the desktop
 # version (../src/main.rs), but as the library an Android app loads.
-# Build it with android/build.sh; see the README.
+# Build it with android/build.sh; see docs/DEVELOPING.md.
 [package]
 name = "mobe-solitaire-android"
 version = "0.10.1"
